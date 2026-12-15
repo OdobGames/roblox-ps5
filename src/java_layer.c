@@ -2562,6 +2562,8 @@ static jvalue avib_vibrate_ms(jobject self, const jvalue *a) { // vibrate(long m
 }
 static jvalue avib_cancel(jobject self, const jvalue *a) { // Vibrator.cancel()
     (void)self; (void)a;
+    extern void droid_pad_rumble_motors(float large, float small, int ms);
+    droid_pad_rumble_motors(0.0f, 0.0f, 0);
     return V();
 }
 static jvalue avib_predefined(jobject self, const jvalue *a) { // VibrationEffect.createPredefined(int effectId)
@@ -2570,6 +2572,21 @@ static jvalue avib_predefined(jobject self, const jvalue *a) { // VibrationEffec
     vib_last_ms = a[0].i == 2 ? 15 : a[0].i == 5 ? 55 : 30;
     vib_last_s = a[0].i == 2 ? 0.3f : a[0].i == 5 ? 0.85f : 0.55f;
     return L((jobject)new_obj("android/os/VibrationEffect"));
+}
+
+// Roblox HapticProtocol MessageBus RawCallback handlers (registered in gameactivity_host.c)
+extern void rbx_haptic_on_message(int kind, const char *json);
+static jvalue rbx_hap_cb_support(jobject self, const jvalue *a) {
+    (void)self; rbx_haptic_on_message(0, cstr(a[0].l)); return V();
+}
+static jvalue rbx_hap_cb_motors(jobject self, const jvalue *a) {
+    (void)self; rbx_haptic_on_message(1, cstr(a[0].l)); return V();
+}
+static jvalue rbx_hap_cb_singleton(jobject self, const jvalue *a) {
+    (void)self; rbx_haptic_on_message(2, cstr(a[0].l)); return V();
+}
+static jvalue rbx_hap_cb_state(jobject self, const jvalue *a) {
+    (void)self; rbx_haptic_on_message(3, cstr(a[0].l)); return V();
 }
 
 // ---- the trusted root certificates (HTTPS): Android's Java trust store ----------------
@@ -7686,6 +7703,10 @@ static const jmeth methods[] = {
     { "android/os/VibrationEffect", "createPredefined", "(I)Landroid/os/VibrationEffect;", avib_predefined },
     { "android/os/VibrationEffect", "createWaveform", "([JI)Landroid/os/VibrationEffect;", avib_wave },
     { "android/os/VibrationEffect", "createWaveform", "([J[II)Landroid/os/VibrationEffect;", avib_wave },
+    { "com/roblox/ps5/HapticSupportCb", "run", "(Ljava/lang/String;)V", rbx_hap_cb_support },
+    { "com/roblox/ps5/HapticMotorsCb", "run", "(Ljava/lang/String;)V", rbx_hap_cb_motors },
+    { "com/roblox/ps5/HapticSingletonCb", "run", "(Ljava/lang/String;)V", rbx_hap_cb_singleton },
+    { "com/roblox/ps5/HapticStateCb", "run", "(Ljava/lang/String;)V", rbx_hap_cb_state },
     // C#'s AndroidJavaObject calls these on "java/lang/Object" with Object signatures: any class
     { NULL, "getInstallSourceInfo", "(Ljava/lang/String;)Ljava/lang/Object;", install_source },
     { NULL, "getApkContentsSigners", "()[Landroid/content/pm/Signature;", signers },
