@@ -19,6 +19,45 @@ Pon el juego en `/data/hydroid/games/` y no dentro de la carpeta de la app: Pros
 carpeta al actualizar la app y el archivo se perdería. Si hay varias versiones del archivo, se usa la
 más nueva.
 
+## Novedades en 01.003.000
+
+- **Roblox corre de forma nativa en la PS5**: la app usa la librería x86-64 que Roblox publica para esta
+  misma versión, en lugar de traducir la de ARM. En la PS5 de pruebas el primer fotograma pasó de 15 s a
+  3,7 s, y una experiencia pesada abrió en 2,5 s. La primera vez descarga unos 55 MB con una pantalla de
+  progreso y comprueba la firma de Roblox. Vale también para las versiones que vengan. Si la descarga
+  falla, o si dos arranques nativos seguidos fallan (no llegan a dibujar, o se detecta un cierre por error
+  en los primeros 10 minutos), usa el modo ARM64 de siempre durante 5 arranques y después lo intenta otra
+  vez. `ForceArm64` en `data/tools.txt` fuerza el modo ARM64. El soporte nativo es de **Donas4Ceos** (PR #4).
+- **La app repara sola la caché de Roblox al arrancar**: si se cerró con descargas a medias, quita las
+  entradas sin archivo para que Roblox las vuelva a pedir. Si la base de datos está dañada, o la app se
+  acaba de instalar sobre datos viejos, empieza con una caché limpia. La cuenta y los ajustes no se tocan.
+- **Experiencias pesadas más rápidas de abrir**: la base de datos de la caché de Roblox vive en memoria y
+  se guarda aparte, porque la PS5 frena cada escritura pequeña (idea del PR #4, con un guardado que
+  resiste cierres). `NoRamDb` en `data/tools.txt` la desactiva.
+- **Roblox se actualiza solo, pero solo cuando hace falta**: la app conserva la versión probada
+  (2.748.1527). Solo si el servidor de Roblox la rechaza en el juego (aviso de versión no compatible),
+  la app lo anota. Al abrirla de nuevo, una pantalla de carga muestra la descarga con su barra de
+  progreso y después arranca Roblox. No hace falta reiniciar otra vez. Antes de descargar, la app
+  consulta al servidor de Roblox si esa versión necesita actualizarse.
+  Cada APK se comprueba con la firma de Roblox antes de usarse. Si algo falla, arranca la versión
+  que ya tenías. La sesión y los ajustes se conservan. Los archivos vienen del repositorio
+  `Roblox-DeployHistory-Updates/android-runner`, una copia de los archivos de Google Play.
+- En el **Quick menu**, la opción *Roblox updates* tiene tres valores: *Auto* (lo anterior), *Off*
+  (nunca actualiza) y, con X, *Next start* (actualiza en el próximo arranque).
+- **Vibración del DualSense** cuando una experiencia usa la vibración de Roblox (`NoRbxHaptics` en
+  `data/tools.txt` la desactiva).
+- **Roblox usa el idioma de la PS5.**
+- El mando se vuelve a conectar solo si deja de responder, y se anuncia de nuevo a Roblox tras un
+  teletransporte o un cambio de servidor.
+- La caché de pipelines de Vulkan se guarda entre arranques: las experiencias ya visitadas cargan sus
+  shaders antes.
+- El menú de Roblox recibe sus parámetros de inicio en el momento correcto (según el PR #4, antes podía
+  quedarse a 1 fps).
+- Correcciones de audio (un canal que no se cerraba) y de red (llamadas interrumpidas). Las lecturas de
+  `/proc` se sirven desde memoria.
+- Aportes de **Donas4Ceos** (PR #4), integrados por partes y revisados.
+- **Conocido**: alguna ropa en capas puede verse mal en el avatar (ya pasaba en 01.002.000).
+
 ## Novedades en 01.002.000
 
 - **Salir de una experiencia al menú ya no deja el mando sin respuesta**, y el menú vuelve antes: en
@@ -55,7 +94,8 @@ carpeta de la app, y se conservan al actualizarla. Para empezar de cero, borra e
   3 GiB libres; con menos, se apaga).
   Escribe `NoRbxCache` en `data/tools.txt` dentro de la app para desactivarla al reiniciar.
   En `android.log`, las líneas `rbx-cache` indican memoria, aciertos y descartes.
-- El servidor de Roblox podría dejar de aceptar esta versión. En ese caso copia una nueva a mano.
+- Si el servidor de Roblox deja de aceptar esta versión, la app descarga la nueva al abrirla otra vez
+  (ver 01.003.000). La versión nueva no está probada en la PS5 de antemano.
 - No es un cliente oficial. Usarlo puede ir contra las condiciones de uso de Roblox: tú decides si lo
   usas con tu cuenta.
 
@@ -92,6 +132,41 @@ Runs the **Android** Roblox client on a PS5 with homebrew. The engine package do
    from APKPure (third party) and verifies its size and SHA-256 before use.
 3. For a manual install or update, copy an arm64 Roblox APK or XAPK to **`/data/hydroid/games/`**.
    Existing installs skip the download. A failed download can be retried on the next launch.
+
+**New in 01.003.000**
+
+- **Roblox runs natively on the PS5**: the app uses the x86-64 library Roblox publishes for this same
+  version instead of translating the ARM one. On the test PS5 the first frame went from 15 s to 3.7 s,
+  and a heavy experience opened in 2.5 s. The first time it downloads about 55 MB, with a progress
+  screen, and checks Roblox's signature. Later Roblox versions use it too. If the download fails, or two
+  native starts in a row fail (nothing drawn, or an error exit detected in the first 10 minutes), it uses
+  the ARM64 mode for 5 starts and then tries again. `ForceArm64` in `data/tools.txt` forces the ARM64
+  mode. Native support is **Donas4Ceos**' work (PR #4).
+- **The app repairs Roblox's cache by itself at start**: after a close with downloads half done, entries
+  without their file are removed so Roblox asks for them again. A damaged database, or an install over
+  older data, starts with a clean cache. The account and the settings are not touched.
+- **Heavy experiences open sooner**: Roblox's cache database lives in memory and is saved aside, since
+  the PS5 slows down every small write (PR #4's idea, with saves that survive a close). `NoRamDb` in
+  `data/tools.txt` turns it off.
+- **Roblox updates itself, only when it has to**: the app keeps the tested version (2.748.1527). Only
+  when Roblox's server turns it away in game (an unsupported-version disconnect) does the app take
+  note. On the next start a loading screen shows the download with a progress bar, then Roblox
+  starts, with no second restart. Before downloading, the app asks Roblox's server whether that
+  version needs an update. Each APK is checked against Roblox's signing certificate before use; if
+  anything fails, the version you had starts. Your sign-in and settings stay. The files come from
+  `Roblox-DeployHistory-Updates/android-runner`, a copy of Google Play's files.
+- Quick menu *Roblox updates*: *Auto* (the above), *Off* (never), and Cross for *Next start*.
+- DualSense vibration when an experience uses Roblox's haptics (`NoRbxHaptics` in `data/tools.txt`
+  turns it off).
+- Roblox uses the PS5's language.
+- The controller reconnects by itself if it stops answering, and is announced to Roblox again after a
+  teleport or a server change.
+- Vulkan's pipeline cache is kept between starts: experiences visited before load their shaders sooner.
+- Roblox's menu gets its start parameters at the right time (PR #4 reports it could stay at 1 fps).
+- Fixes for audio (a channel never closed) and networking (interrupted calls); `/proc` reads are served
+  from memory.
+- Contributions by **Donas4Ceos** (PR #4), merged in parts after review.
+- **Known**: some layered clothing can look wrong on the avatar (it already did in 01.002.000).
 
 **New in 01.002.000**
 
