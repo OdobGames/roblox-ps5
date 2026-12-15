@@ -21,6 +21,9 @@ más nueva.
 
 ## Novedades en 01.003.000
 
+- **La app repara sola la caché de Roblox al arrancar**: si se cerró con descargas a medias, quita las
+  entradas sin archivo para que Roblox las vuelva a pedir. Si la base de datos está dañada, o la app se
+  acaba de instalar sobre datos viejos, empieza con una caché limpia. La cuenta y los ajustes no se tocan.
 - **Roblox se actualiza solo, pero solo cuando hace falta**: la app conserva la versión probada
   (2.748.1527). Solo si el servidor de Roblox la rechaza en el juego (aviso de versión no compatible),
   la app lo anota. Al abrirla de nuevo, una pantalla de carga muestra la descarga con su barra de
@@ -124,6 +127,9 @@ Runs the **Android** Roblox client on a PS5 with homebrew. The engine package do
 
 **New in 01.003.000**
 
+- **The app repairs Roblox's cache by itself at start**: after a close with downloads half done, entries
+  without their file are removed so Roblox asks for them again. A damaged database, or an install over
+  older data, starts with a clean cache. The account and the settings are not touched.
 - **Roblox updates itself, only when it has to**: the app keeps the tested version (2.748.1527). Only
   when Roblox's server turns it away in game (an unsupported-version disconnect) does the app take
   note. On the next start a loading screen shows the download with a progress bar, then Roblox
@@ -142,8 +148,8 @@ Runs the **Android** Roblox client on a PS5 with homebrew. The engine package do
 - Fixes for audio (a channel never closed) and networking (interrupted calls); `/proc` reads are served
   from memory.
 - Contributions by **Donas4Ceos** (PR #4), merged in parts after review. Native x86-64 mode
-  (`X86Native`) and the in-RAM database (`RamDb`) stay opt-in in `data/tools.txt`: the first only
-  matches another Roblox build, the second can damage data if the app closes while it saves.
+  (`X86Native`) and the in-RAM database (`RamDb`) stay opt-in in `data/tools.txt`: the first is
+  not tested here with the pinned Roblox version, the second can damage data if the app closes while it saves.
 
 **New in 01.002.000**
 
