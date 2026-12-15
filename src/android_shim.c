@@ -543,6 +543,7 @@ void rbx_signin_hint(int challenge); // gameactivity_host.c
 void arm_threads_report(void);       // arm_cpu.cpp
 void rbx_gp_rejoin(void);            // gameactivity_host.c: a teleport / new server, announce the pad again
 void rbx_gp_home_return(void);       // gameactivity_host.c: onLuaAppDidReturn (Home active again: rebind UserInput + pad)
+void rbx_engine_created(void);       // gameactivity_host.c: android_main made its NativeEngine
 void droid_io_quiet(int ms);         // linux_abi.c: pause background cache flush/unlink during transitions
 // Leaving an experience freezes the screen for 7 to 110 s (the menu's scene, "Future is bright", made
 // late), then its pictures and videos slow to come: sample what every thread is doing from the leave
@@ -571,6 +572,7 @@ static void *leave_sampler(void *arg) {
     return NULL;
 }
 int __android_log_write(int prio, const char *tag, const char *text) {
+    if (text && strstr(text, "[android_main] Create a new NativeEngine")) rbx_engine_created();
     if (text && (strstr(text, "returnToLuaApp: (stage:UGCGame)") || strstr(text, "leaveUGCGameInternal")))
         droid_io_quiet(12000);
     if (text && strstr(text, "launchUGCGame:"))

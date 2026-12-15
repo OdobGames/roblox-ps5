@@ -1779,6 +1779,29 @@ static void run_apk(const char *file) {
         arm_set_exact_atomics(1);
         say(0, "arm: exact atomics (the exclusive monitor) for this game");
     }
+    if (droid_tool("X86Native") && droid_game_in("com.roblox.")) {
+        // tools.txt "X86Native": Roblox from its x86_64 library, natively (x86_probe.c, x86_imports.c) -
+        // no ARM translation at all; the same GameActivity host as the ARM library's below. Off (the
+        // line gone), the ARM path as always.
+        so_module *x86_native_load(void);
+        droid_arm_game = 0;
+        so_module *m = x86_native_load();
+        if (!m) {
+            say(1, "Android: X86Native: the x86_64 library did not load (see android.log); remove X86Native from tools.txt");
+            halt();
+        }
+        note_engine("GameActivity x86-64");
+        pad_open();
+        say(1, "Android: Roblox natively (x86-64)");
+        pad_touch_events = 1;
+        extern int droid_angle_auto;
+        droid_angle_auto = 1;
+        pthread_t wd;
+        if (droid_tool("ThreadScope") && pthread_create(&wd, NULL, native_watchdog, NULL) == 0) pthread_detach(wd);
+        gameactivity_run(m, pad_poll);
+        say(1, "Android: GameActivity game: its start failed");
+        halt();
+    }
     if (has_entry("lib/arm64-v8a/libunity.so")) {
         note_engine("Unity");
         pad_open();
@@ -1956,9 +1979,11 @@ static void run_apk(const char *file) {
 #ifdef __linux__ // the PC test runner
 #define UC_RIP(uc) ((uc)->uc_mcontext.gregs[REG_RIP])
 #define UC_RSP(uc) ((uc)->uc_mcontext.gregs[REG_RSP])
+#define UC_RBP(uc) ((uc)->uc_mcontext.gregs[REG_RBP])
 #else
 #define UC_RIP(uc) ((uc)->uc_mcontext.mc_rip)
 #define UC_RSP(uc) ((uc)->uc_mcontext.mc_rsp)
+#define UC_RBP(uc) ((uc)->uc_mcontext.mc_rbp)
 #endif
 
 int main(void);
@@ -2011,6 +2036,10 @@ static void crash_handler(int sig, siginfo_t *info, void *ctx) {
                              (unsigned long long)t1, (unsigned long long)t2, (unsigned long long)tr);
                 droid_trace_write(l, k);
             }
+        }
+        { // an x86-64 library run natively (X86Probe): its last imports, where rip is, its frames
+            void x86_crash_report(uint64_t rip, const uint64_t *sp, uint64_t rbp, void (*out)(const char *line, int n));
+            x86_crash_report(rip, (const uint64_t *)UC_RSP(uc), (uint64_t)UC_RBP(uc), droid_trace_write);
         }
         // return addresses on the stack: values inside our own code (eboot+...), the JIT's, or the
         // console's libraries (0x8000...); the callers of abort()
@@ -2324,6 +2353,13 @@ int main(void) {
             say(1, "Android: %s", g.name);
             droid_startup_begin();
             game_settings_load(g.dir);
+            { // tools.txt "X86Probe": Roblox's x86_64 library natively (x86_probe.c); with "run" it stops here
+                int x86_probe(void);
+                if (x86_probe()) {
+                    log_flush_now();
+                    halt();
+                }
+            }
             run_marker_set();
             void droid_fd_limits(void); // linux_abi.c: the open-file limit
             droid_fd_limits();
