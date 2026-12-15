@@ -1625,9 +1625,6 @@ static char *rbx_client_settings(void) {
         snprintf(dir, sizeof(dir), "%s/files/exe/ClientSettings", game_data_dir);
         mkdir(dir, 0777);
         snprintf(path, sizeof(path), "%s/ClientAppSettings.json", dir);
-        // FFlagSlowDownRendering only works from this file (in the settings' JSON it changed nothing):
-        // with it a heavy game (120189115846709) loaded in 15 s; without it three joins sat at about
-        // 1 fps for 255 s, 109 s (left) and 250 s (still loading) - 2026-12-15.
         // FFlagEnableSeamlessForceOTAUpdate2=False is out: AssetDelivery403 only came with it
         // (tools.txt "RbxNoSeamlessOTA" puts it back, for a test)
         if (droid_tool("RbxSlowStartup")) unlink(path);

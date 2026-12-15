@@ -2511,7 +2511,8 @@ static int l_remove(const char *p) {
 }
 
 // ---- ramdb implementation ----------------------------------------------------
-#define RAMDB_SLOTS 3
+#include "store_guard.h"
+#define RAMDB_SLOTS STORE_PARTS
 #define RAMDB_FDS 4096
 #define RAMDB_FLUSH_INTERVAL_MS 60000
 
@@ -2546,9 +2547,9 @@ static int ramdb_slot_for(const char *path) {
     if (on < 0) {
         int droid_tool(const char *name);    // game_settings.c
         int droid_game_in(const char *list); // game_settings.c
-        // Opt-in (tools.txt "RamDb"): its snapshots rewrite the .db, then the -wal, in place - a
-        // close in the middle of one (the PS button, a crash) can leave a pair SQLite can't read
-        on = droid_game_in("com.roblox.") && droid_tool("RamDb");
+        // On (tools.txt "NoRamDb" turns it off): a heavy game sat at ~1 fps for minutes without it
+        // and loaded in 10 s with it (2026-12-15). Its saves survive a close: ramdb_flush_impl
+        on = droid_game_in("com.roblox.") && !droid_tool("NoRamDb");
     }
     if (!on) return -1;
     if (ramdb_ends_with(path, "/files/appData/rbx-storage.db")) return 0;
@@ -2580,79 +2581,44 @@ static int ramdb_grow_locked(ramdb_file *f, size_t need) {
     f->cap = ncap;
     return 1;
 }
+// One file with the database, its WAL and its journal as they were at one moment, written aside and
+// renamed in (store_guard.c): a close at any point leaves the last whole one, which the next start
+// puts in place. The live files are not written here: Roblox has them open, and a half-written pair
+// is what SQLite can't read.
 static void ramdb_flush_impl(int force) {
-    typedef struct {
-        char path[512];
-        uint8_t *buf;
-        size_t len;
-        unsigned gen;
-        int valid;
-    } ramdb_snap;
-    ramdb_snap snaps[RAMDB_SLOTS];
-    memset(snaps, 0, sizeof(snaps));
-
+    const void *data[RAMDB_SLOTS] = { NULL };
+    long long len[RAMDB_SLOTS];
+    unsigned gen[RAMDB_SLOTS];
+    char db_path[512] = "";
+    int any = 0, ok = 1;
     pthread_mutex_lock(&ramdb_flush_lock);
-    // Snapshot all dirty slots under rdlocks in fixed order 0..RAMDB_SLOTS-1 (consistent .db + -wal)
     for (int i = 0; i < RAMDB_SLOTS; i++) pthread_rwlock_rdlock(&ramdb_files[i].rw);
-    int any = 0;
-    for (int i = 0; i < RAMDB_SLOTS; i++) {
+    for (int i = 0; i < RAMDB_SLOTS; i++) any |= ramdb_files[i].loaded && ramdb_files[i].dirty;
+    if (!ramdb_files[0].loaded || ramdb_files[0].unlinked || !ramdb_files[0].len) any = 0; // (no database yet)
+    for (int i = 0; any && i < RAMDB_SLOTS; i++) {
         ramdb_file *f = &ramdb_files[i];
-        if (f->loaded && !f->unlinked && f->dirty && f->path[0]) {
-            uint8_t *cp = malloc(f->len ? f->len : 1);
-            if (cp) {
-                if (f->len > 0) memcpy(cp, f->buf, f->len);
-                snprintf(snaps[i].path, sizeof(snaps[i].path), "%s", f->path);
-                snaps[i].buf = cp;
-                snaps[i].len = f->len;
-                snaps[i].gen = f->gen;
-                snaps[i].valid = 1;
-                any = 1;
-            }
-        }
+        gen[i] = f->gen;
+        len[i] = f->loaded && !f->unlinked ? (long long)f->len : -1;
+        if (len[i] <= 0) continue;
+        void *cp = malloc(f->len);
+        if (!cp) { ok = 0; continue; }
+        memcpy(cp, f->buf, f->len);
+        data[i] = cp;
     }
+    snprintf(db_path, sizeof(db_path), "%s", ramdb_files[0].path);
     for (int i = RAMDB_SLOTS - 1; i >= 0; i--) pthread_rwlock_unlock(&ramdb_files[i].rw);
-    if (!any) {
-        pthread_mutex_unlock(&ramdb_flush_lock);
-        return;
-    }
-
-    const double t0 = fs_now();
-    int wrote_any = 0;
-    for (int i = 0; i < RAMDB_SLOTS; i++) {
-        if (!snaps[i].valid) continue;
-        int wfd = open(snaps[i].path, O_WRONLY | O_CREAT, 0666);
-        int ok = (wfd >= 0);
-        if (ok) {
-            size_t off = 0;
-            while (off < snaps[i].len) {
-                if (!force && (droid_io_is_quiet() || mc_writer_is_busy())) {
-                    usleep(200000);
-                    continue;
-                }
-                const size_t chunk = (snaps[i].len - off) > (1u << 20) ? (1u << 20) : (snaps[i].len - off);
-                const double ct0 = fs_now();
-                const ssize_t w = pwrite(wfd, snaps[i].buf + off, chunk, (off_t)off);
-                const double cdt = fs_now() - ct0; // fs_now() is already in ms
-                if (w <= 0) { ok = 0; break; }
-                off += (size_t)w;
-                if (!force && cdt >= 200.0) usleep(100000);
-            }
-            if (ok && ftruncate(wfd, (off_t)snaps[i].len) != 0) ok = 0;
-            close(wfd);
-        }
-        if (ok) {
+    if (any && ok) {
+        const double t0 = fs_now();
+        ok = store_snapshot_write(db_path, data, len) == 0;
+        for (int i = 0; ok && i < RAMDB_SLOTS; i++) {
             pthread_rwlock_wrlock(&ramdb_files[i].rw);
-            if (ramdb_files[i].gen == snaps[i].gen) ramdb_files[i].dirty = 0;
+            if (ramdb_files[i].gen == gen[i]) ramdb_files[i].dirty = 0;
             pthread_rwlock_unlock(&ramdb_files[i].rw);
-            wrote_any = 1;
         }
-        free(snaps[i].buf);
+        droid_log("ramdb: %s%s (db %lld KB, wal %lld KB) in %.0f ms", ok ? "saved" : "NOT saved", force ? " [sync]" : "",
+                  len[0] >> 10, len[1] > 0 ? len[1] >> 10 : 0, fs_now() - t0);
     }
-    const double dt = fs_now() - t0;
-    if (wrote_any) {
-        droid_log("ramdb: flushed%s (db %zu KB, wal %zu KB) in %.0f ms", force ? " [sync]" : "",
-                  snaps[0].valid ? (snaps[0].len >> 10) : 0, snaps[1].valid ? (snaps[1].len >> 10) : 0, dt);
-    }
+    for (int i = 0; i < RAMDB_SLOTS; i++) free((void *)data[i]);
     pthread_mutex_unlock(&ramdb_flush_lock);
 }
 void droid_ramdb_flush(void) { ramdb_flush_impl(1); }
@@ -2667,7 +2633,7 @@ static void *ramdb_flusher_main(void *arg) {
         int dirty = 0;
         for (int i = 0; i < RAMDB_SLOTS; i++) {
             pthread_rwlock_rdlock(&ramdb_files[i].rw);
-            if (ramdb_files[i].loaded && !ramdb_files[i].unlinked && ramdb_files[i].dirty) dirty = 1;
+            if (ramdb_files[i].loaded && ramdb_files[i].dirty) dirty = 1;
             pthread_rwlock_unlock(&ramdb_files[i].rw);
         }
         if (!dirty) {

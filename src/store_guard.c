@@ -188,6 +188,93 @@ out:
     return result;
 }
 
+// ---- the database kept in memory while Roblox runs (linux_abi.c ramdb): its saves -----------------
+static const char *const part_name[STORE_PARTS] = { "", "-wal", "-journal" };
+#define SNAP_MAGIC "RBXSNAP1"
+typedef struct { char magic[8]; long long len[STORE_PARTS]; } snap_head;
+
+static int write_all(int fd, const void *p, size_t n) {
+    for (size_t done = 0; done < n;) {
+        const size_t chunk = n - done > (1u << 20) ? (1u << 20) : n - done;
+        const ssize_t w = write(fd, (const char *)p + done, chunk);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return 0;
+        done += (size_t)w;
+    }
+    return 1;
+}
+int store_snapshot_write(const char *db, const void *const data[STORE_PARTS], const long long len[STORE_PARTS]) {
+    char tmp[600], path[600];
+    snprintf(tmp, sizeof(tmp), "%s.snap-new", db);
+    snprintf(path, sizeof(path), "%s.snap", db);
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return -1;
+    snap_head h;
+    memset(&h, 0, sizeof(h));
+    memcpy(h.magic, SNAP_MAGIC, 8);
+    for (int i = 0; i < STORE_PARTS; i++) h.len[i] = len[i];
+    int ok = write_all(fd, &h, sizeof(h));
+    for (int i = 0; ok && i < STORE_PARTS; i++)
+        if (len[i] > 0) ok = write_all(fd, data[i], (size_t)len[i]);
+    if (close(fd) != 0) ok = 0;
+    if (ok && rename(tmp, path) == 0) return 0;
+    unlink(tmp);
+    return -1;
+}
+static int copy_part(int in, const char *to, long long n) {
+    static char buf[1 << 18];
+    const int out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (out < 0) return 0;
+    while (n > 0) {
+        const ssize_t r = read(in, buf, n < (long long)sizeof(buf) ? (size_t)n : sizeof(buf));
+        if (r <= 0 || !write_all(out, buf, (size_t)r)) break;
+        n -= r;
+    }
+    return close(out) == 0 && n == 0;
+}
+// the last save put in place; it goes only once all of it is (cut short, the next start does it again)
+static void snapshot_restore(const char *db) {
+    char path[600], to[620];
+    struct stat st, live;
+    snprintf(path, sizeof(path), "%s.snap-new", db);
+    unlink(path); // (one cut short: the whole one before it is the good one)
+    snprintf(path, sizeof(path), "%s.snap", db);
+    const int in = open(path, O_RDONLY);
+    if (in < 0) return;
+    snap_head h;
+    long long total = sizeof(h);
+    int ok = fstat(in, &st) == 0 && read(in, &h, sizeof(h)) == (ssize_t)sizeof(h) && !memcmp(h.magic, SNAP_MAGIC, 8) && h.len[0] > 0;
+    for (int i = 0; ok && i < STORE_PARTS; i++) total += h.len[i] > 0 ? h.len[i] : 0;
+    if (!ok || total != (long long)st.st_size) {
+        close(in);
+        unlink(path);
+        droid_log("store: the last save was not whole: not used");
+        return;
+    }
+    snprintf(to, sizeof(to), "%s.restoring", db); // (there: a restore was cut short, the dates say nothing)
+    const int again = stat(to, &live) == 0;
+    if (!again && stat(db, &live) == 0 && live.st_mtime > st.st_mtime) { // an app without RamDb ran since
+        close(in);
+        unlink(path);
+        droid_log("store: the database is newer than the last save: kept");
+        return;
+    }
+    const int mark = open(to, O_WRONLY | O_CREAT, 0666);
+    if (mark >= 0) close(mark);
+    for (int i = 0; ok && i < STORE_PARTS; i++) {
+        snprintf(to, sizeof(to), "%s%s", db, part_name[i]);
+        if (h.len[i] >= 0) ok = copy_part(in, to, h.len[i]);
+        else unlink(to);
+    }
+    close(in);
+    droid_log("store: the last save %s (db %lld KB, wal %lld KB)", ok ? "put in place" : "could not be put in place",
+              h.len[0] >> 10, h.len[1] > 0 ? h.len[1] >> 10 : 0);
+    if (!ok) return;
+    unlink(path);
+    snprintf(to, sizeof(to), "%s.restoring", db);
+    unlink(to);
+}
+
 // the old stores' files, deleted slowly behind the game (a delete takes the console up to ~1 s)
 static void tree_delete(const char *dir) {
     DIR *d = opendir(dir);
@@ -217,7 +304,8 @@ static void *trash_main(void *arg) {
 // the store out of the way in a few renames: the engine makes a new one
 static void store_reset(const char *data) {
     static const char *const parts[] = { "files/appData/rbx-storage.db", "files/appData/rbx-storage.db-wal",
-        "files/appData/rbx-storage.db-shm", "files/appData/rbx-storage.db-journal", "files/appData/rbx-storage.id",
+        "files/appData/rbx-storage.db-shm", "files/appData/rbx-storage.db.snap",
+        "files/appData/rbx-storage.db.restoring", "files/appData/rbx-storage.db-journal", "files/appData/rbx-storage.id",
         "files/appData/rbx-storage", "files/appData/rbx-storage-sc", "cache/rbx-storage" };
     char trash[600], from[700], to[800];
     snprintf(trash, sizeof(trash), "%s/store-trash", data);
@@ -250,6 +338,7 @@ void store_guard_run(const char *data, int fresh) {
     snprintf(db, sizeof(db), "%s/files/appData/rbx-storage.db", data);
     snprintf(blobs, sizeof(blobs), "%s/cache/rbx-storage", data);
     snprintf(trash, sizeof(trash), "%s/store-trash", data);
+    if (!fresh) snapshot_restore(db);
     if (stat(db, &st) == 0) {
         if (fresh) store_reset(data);
         else if (db_repair(db, blobs) < 0) store_reset(data);

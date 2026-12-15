@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
+#include <utime.h>
 #include "../src/store_guard.h"
 #include "../third_party/sqlite/sqlite3.h"
 
@@ -48,6 +50,26 @@ int main(int argc, char **argv) {
     make();
     store_guard_run(root, 1); // a new install
     assert(!there("files/appData/rbx-storage.db") && !there("cache/rbx-storage") && there("store-trash") && there("files/appData/LocalStorage/login"));
+    // a save: restored at the next start, a torn one ignored, a newer database kept
+    make();
+    char db[400]; snprintf(db, sizeof(db), "%s", at("files/appData/rbx-storage.db"));
+    FILE *d = fopen(db, "rb"); static char img[1 << 20]; const long long n = (long long)fread(img, 1, sizeof(img), d); fclose(d);
+    const void *data[STORE_PARTS] = { img, NULL, NULL };
+    long long len[STORE_PARTS] = { n, -1, -1 };
+    assert(store_snapshot_write(db, data, len) == 0 && there("files/appData/rbx-storage.db.snap"));
+    put("files/appData/rbx-storage.db", 10); // the live one is junk: the save must win
+    put("files/appData/rbx-storage.db-wal", 10);
+    put("files/appData/rbx-storage.db.restoring", 0); // (as cut short once)
+    store_guard_run(root, 0);
+    assert(rows() == 2 && !there("files/appData/rbx-storage.db.snap") && !there("files/appData/rbx-storage.db.restoring"));
+    assert(store_snapshot_write(db, data, len) == 0);
+    assert(truncate(at("files/appData/rbx-storage.db.snap"), n / 2) == 0);
+    store_guard_run(root, 0);
+    assert(rows() == 2 && !there("files/appData/rbx-storage.db.snap"));
+    assert(store_snapshot_write(db, data, len) == 0);
+    struct utimbuf old = { 1000, 1000 }; assert(utime(at("files/appData/rbx-storage.db.snap"), &old) == 0);
+    store_guard_run(root, 0);
+    assert(rows() == 2 && !there("files/appData/rbx-storage.db.snap")); // (kept: still the repaired one)
     puts("store_guard: all checks passed");
     return 0;
 }

@@ -24,6 +24,9 @@ más nueva.
 - **La app repara sola la caché de Roblox al arrancar**: si se cerró con descargas a medias, quita las
   entradas sin archivo para que Roblox las vuelva a pedir. Si la base de datos está dañada, o la app se
   acaba de instalar sobre datos viejos, empieza con una caché limpia. La cuenta y los ajustes no se tocan.
+- **Experiencias pesadas más rápidas de abrir**: la base de datos de la caché de Roblox vive en memoria y
+  se guarda aparte, porque la PS5 frena cada escritura pequeña (idea del PR #4, con un guardado que
+  resiste cierres). `NoRamDb` en `data/tools.txt` la desactiva.
 - **Roblox se actualiza solo, pero solo cuando hace falta**: la app conserva la versión probada
   (2.748.1527). Solo si el servidor de Roblox la rechaza en el juego (aviso de versión no compatible),
   la app lo anota. Al abrirla de nuevo, una pantalla de carga muestra la descarga con su barra de
@@ -46,9 +49,8 @@ más nueva.
 - Correcciones de audio (un canal que no se cerraba) y de red (llamadas interrumpidas). Las lecturas de
   `/proc` se sirven desde memoria.
 - Aportes de **Donas4Ceos** (PR #4), integrados por partes y revisados. El modo x86-64 nativo
-  (`X86Native`) y la base de datos en RAM (`RamDb`) quedan como opciones de `data/tools.txt`,
-  apagadas por defecto: el primero solo sirve para otra versión de Roblox y la segunda puede dañar los
-  datos si la app se cierra mientras guarda.
+  (`X86Native` en `data/tools.txt`) queda apagado por defecto: no está probado aquí con la versión de
+  Roblox que usa la app.
 
 ## Novedades en 01.002.000
 
@@ -130,6 +132,9 @@ Runs the **Android** Roblox client on a PS5 with homebrew. The engine package do
 - **The app repairs Roblox's cache by itself at start**: after a close with downloads half done, entries
   without their file are removed so Roblox asks for them again. A damaged database, or an install over
   older data, starts with a clean cache. The account and the settings are not touched.
+- **Heavy experiences open sooner**: Roblox's cache database lives in memory and is saved aside, since
+  the PS5 slows down every small write (PR #4's idea, with saves that survive a close). `NoRamDb` in
+  `data/tools.txt` turns it off.
 - **Roblox updates itself, only when it has to**: the app keeps the tested version (2.748.1527). Only
   when Roblox's server turns it away in game (an unsupported-version disconnect) does the app take
   note. On the next start a loading screen shows the download with a progress bar, then Roblox
@@ -148,8 +153,8 @@ Runs the **Android** Roblox client on a PS5 with homebrew. The engine package do
 - Fixes for audio (a channel never closed) and networking (interrupted calls); `/proc` reads are served
   from memory.
 - Contributions by **Donas4Ceos** (PR #4), merged in parts after review. Native x86-64 mode
-  (`X86Native`) and the in-RAM database (`RamDb`) stay opt-in in `data/tools.txt`: the first is
-  not tested here with the pinned Roblox version, the second can damage data if the app closes while it saves.
+  (`X86Native` in `data/tools.txt`) stays off by default: it is not tested here with the Roblox
+  version the app uses.
 
 **New in 01.002.000**
 
