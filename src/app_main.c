@@ -28,6 +28,7 @@
 #include <pthread.h>
 
 #include "FalsoJNI.h"
+#include "droid_locale.h"
 #include "game_settings.h"
 #include "quick_menu.h"
 #include "version.h"
@@ -46,6 +47,7 @@
 #include "apk_sign.h"
 #include "game_file.h"
 #include "rbx_cache.h"
+#include "game_update.h" 
 #include "arm_modules.h"
 #include "jni_impl.h"
 #include "java_layer.h"
@@ -61,12 +63,13 @@ int scePadInit(void);
 int scePadOpen(int32_t user_id, int32_t type, int32_t index, const void *params);
 // the classic two motors (VLC-PS5's): mode 2 ("compatible") first, then their strengths 0-255
 typedef struct { uint8_t large_motor, small_motor; } pad_vibration;
-int scePadClose(int32_t handle);
 int scePadSetVibrationMode(int32_t handle, int32_t mode);
 int scePadSetMotionSensorState(int32_t handle, int32_t enable);
 int scePadSetVibration(int32_t handle, const pad_vibration *vibration);
 int droid_import_missing(const char *name); // below: an import the console gave no code
+extern int droid_single_game; // below: a one-game app (single_game.txt)
 int scePadRead(int32_t handle, void *samples, int32_t capacity);
+int scePadClose(int32_t handle);
 
 #define LOG_PATH APP0 "/android.log"
 #define TEST_LIB APP0 "/lib/libdroid_game.so"
@@ -740,7 +743,8 @@ static void pad_poll(input_sink sink) {
     } else if (buttons & PAD_OPTIONS) {
         double t = pad_now_s();
         if (!options_state) options_state = 1, options_at = t;
-        if (options_state == 1 && t - options_at >= 0.45) {
+        // (a one-game app: held longer - its game's own Options is never taken by a slow press)
+        if (options_state == 1 && t - options_at >= (droid_single_game ? 1.5 : 0.45)) {
             options_state = 2;
             quick_menu_request();
             droid_log("pad: Options held: the Quick menu");
@@ -1138,7 +1142,8 @@ static void ue_after_create(void) {
         jobject j_ver = java_new_string(apk_vname);
         jobject j_rel = java_new_string("11"), j_man = java_new_string("Google");
         jobject j_model = java_new_string("Pixel 5"), j_disp = java_new_string("RP1A");
-        jobject j_loc = java_new_string("en_US"), j_lang = java_new_string("en"), j_country = java_new_string("US");
+        jobject j_loc = java_new_string(droid_locale_id()), j_lang = java_new_string(droid_lang()),
+                j_country = java_new_string(droid_country());
         struct { const char *name; jfn fn; } table[] = {
             { "nativeSetObbFilePaths", NULL },
             { "nativeSetGlobalActivity", NULL },
@@ -1470,7 +1475,12 @@ static int prepare_apk(const char *file) {
                 //  l_open, which EAC's raw openat bypasses too - see arm_syscall)
                 if (pass == 0) {
                     snprintf(base_path, sizeof(base_path), "%s", path);
-                    if (strcmp(inner.names[i], "base.apk") != 0) { // xapk: <package>.apk
+                    char own[128];
+                    if (apk_split_info(path, NULL, 0, own, sizeof(own), NULL) == 0 && own[0]) {
+                        // the base's own manifest says it (an .apks with no manifest.json: the package
+                        // was taken from the bundle's file name, "roblox-2.749.1427.apks")
+                        snprintf(package, sizeof(package), "%s", own);
+                    } else if (strcmp(inner.names[i], "base.apk") != 0) { // xapk: <package>.apk
                         snprintf(package, sizeof(package), "%s", inner.names[i]);
                         package[strlen(package) - 4] = 0;
                     }
@@ -1484,6 +1494,25 @@ static int prepare_apk(const char *file) {
     } else if (apk_open(file) != 0) {
         snprintf(prep_error, sizeof(prep_error), "Android: %s open fail", file);
         return -1;
+    } else {
+        // a split install copied file by file: the base .apk with its config.* pieces beside it
+        // (config.arm64_v8a holds the libraries; Roblox's base alone: "no game entry point",
+        // its arm64 piece alone: no assets, abort). They go in as a bundle's splits would.
+        static char loose[APK_MAX][256], loose_names[APK_MAX][64];
+        const int k = library_loose_splits(file, loose, loose_names, APK_MAX);
+        for (int i = 0; i < k && split_count < APK_MAX; i++) {
+            char as_name[80];
+            snprintf(as_name, sizeof(as_name), "%s.apk", loose_names[i]);
+            if (unneeded_split(as_name)) continue; // another language / CPU
+            if (apk_open(loose[i]) != 0) {
+                say(0, "apk: %s beside the game: can't open, left out", loose[i]);
+                continue;
+            }
+            say(0, "apk: %s beside the game: split %s", loose[i], loose_names[i]);
+            snprintf(split_paths[split_count], sizeof(split_paths[0]), "%s", loose[i]);
+            splits[split_count] = split_paths[split_count];
+            split_count++;
+        }
     }
     // splitSourceDirs as a phone lists them: the device's config.* splits first, the asset
     // splits after (Genshin Impact looked for its AssetBundles in the last one: config.arm64_v8a)
@@ -2176,6 +2205,10 @@ static int single_game_pick(lib_game *g) {
     mkdir("/data/hydroid", 0777);
     const int roblox = !strcmp(pkg, "com.roblox.client");
     int attempted = 0;
+    // the game's newest version first, when /data/hydroid/update.txt says where from (checked:
+    // signed by the game's own certificate; anything wrong and the game stays as it was)
+    if (pkg[0] && game_update_check(pkg, "/data/hydroid/games", "/data/hydroid/update.txt", droid_show) > 0)
+        say(1, "New version of the game in");
     for (int k = 0; k < 2; k++) {
         const int n = library_scan_in(folders[k], games, LIB_MAX);
         int pick = -1;
@@ -2256,6 +2289,7 @@ int main(void) {
     signal(SIGPIPE, SIG_IGN); // a closed connection: an error from send(), not the app's end
     check_imports();
     thread_place_init(); // thread_place.c: the main and render threads' own cores
+    droid_locale_init(); // droid_locale.c: the console's language for every Android answer (after check_imports)
     sceSystemServiceHideSplashScreen();
     int rc;
     if (!native_game) {
