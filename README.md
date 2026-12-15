@@ -19,6 +19,11 @@ Pon el juego en `/data/hydroid/games/` y no dentro de la carpeta de la app: Pros
 carpeta al actualizar la app y el archivo se perdería. Si hay varias versiones del archivo, se usa la
 más nueva.
 
+## Novedades en 01.003.001
+
+- **Arreglo de estabilidad del modo nativo**, de **Donas4Ceos** (PR #5): cada hilo tiene su propia pila de
+  señales. Antes la compartían, y Roblox podía cerrarse sin aviso.
+
 ## Novedades en 01.003.000
 
 - **Roblox corre de forma nativa en la PS5**: la app usa la librería x86-64 que Roblox publica para esta
@@ -132,6 +137,11 @@ Runs the **Android** Roblox client on a PS5 with homebrew. The engine package do
    from APKPure (third party) and verifies its size and SHA-256 before use.
 3. For a manual install or update, copy an arm64 Roblox APK or XAPK to **`/data/hydroid/games/`**.
    Existing installs skip the download. A failed download can be retried on the next launch.
+
+**New in 01.003.001**
+
+- **Stability fix for native mode** by **Donas4Ceos** (PR #5): every thread has its own signal stack. They
+  shared one before, and Roblox could close without warning.
 
 **New in 01.003.000**
 
