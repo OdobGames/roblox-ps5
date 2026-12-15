@@ -22,6 +22,7 @@ void droid_log(const char *fmt, ...) {
 void *droid_resolve(const char *name) { (void)name; return NULL; }
 static int fake_wmemchr;
 void *wide32_resolve(const char *name) { return !strcmp(name, "wmemchr") ? (void *)&fake_wmemchr : NULL; }
+void rbx_native_crashed(void) {}
 void droid_log_flush(void) {}
 int droid_linux_errno(int e) { return e == 35 ? 11 : e; }
 long arm_linux_syscall(long n, const uint64_t *a) { return n == 63 ? 2000 + (long)a[0] : -(long)n; }

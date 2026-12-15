@@ -21,6 +21,13 @@ más nueva.
 
 ## Novedades en 01.003.000
 
+- **Roblox corre de forma nativa en la PS5**: la app usa la librería x86-64 que Roblox publica para esta
+  misma versión, en lugar de traducir la de ARM. En la PS5 de pruebas el primer fotograma pasó de 15 s a
+  3,7 s, y una experiencia pesada abrió en 2,5 s. La primera vez descarga unos 55 MB con una pantalla de
+  progreso y comprueba la firma de Roblox. Vale también para las versiones que vengan. Si la descarga
+  falla, o si dos arranques nativos seguidos fallan (no llegan a dibujar, o se detecta un cierre por error
+  en los primeros 10 minutos), usa el modo ARM64 de siempre durante 5 arranques y después lo intenta otra
+  vez. `ForceArm64` en `data/tools.txt` fuerza el modo ARM64. El soporte nativo es de **Donas4Ceos** (PR #4).
 - **La app repara sola la caché de Roblox al arrancar**: si se cerró con descargas a medias, quita las
   entradas sin archivo para que Roblox las vuelva a pedir. Si la base de datos está dañada, o la app se
   acaba de instalar sobre datos viejos, empieza con una caché limpia. La cuenta y los ajustes no se tocan.
@@ -48,9 +55,8 @@ más nueva.
   quedarse a 1 fps).
 - Correcciones de audio (un canal que no se cerraba) y de red (llamadas interrumpidas). Las lecturas de
   `/proc` se sirven desde memoria.
-- Aportes de **Donas4Ceos** (PR #4), integrados por partes y revisados. El modo x86-64 nativo
-  (`X86Native` en `data/tools.txt`) queda apagado por defecto: no está probado aquí con la versión de
-  Roblox que usa la app.
+- Aportes de **Donas4Ceos** (PR #4), integrados por partes y revisados.
+- **Conocido**: alguna ropa en capas puede verse mal en el avatar (ya pasaba en 01.002.000).
 
 ## Novedades en 01.002.000
 
@@ -129,6 +135,13 @@ Runs the **Android** Roblox client on a PS5 with homebrew. The engine package do
 
 **New in 01.003.000**
 
+- **Roblox runs natively on the PS5**: the app uses the x86-64 library Roblox publishes for this same
+  version instead of translating the ARM one. On the test PS5 the first frame went from 15 s to 3.7 s,
+  and a heavy experience opened in 2.5 s. The first time it downloads about 55 MB, with a progress
+  screen, and checks Roblox's signature. Later Roblox versions use it too. If the download fails, or two
+  native starts in a row fail (nothing drawn, or an error exit detected in the first 10 minutes), it uses
+  the ARM64 mode for 5 starts and then tries again. `ForceArm64` in `data/tools.txt` forces the ARM64
+  mode. Native support is **Donas4Ceos**' work (PR #4).
 - **The app repairs Roblox's cache by itself at start**: after a close with downloads half done, entries
   without their file are removed so Roblox asks for them again. A damaged database, or an install over
   older data, starts with a clean cache. The account and the settings are not touched.
@@ -152,9 +165,8 @@ Runs the **Android** Roblox client on a PS5 with homebrew. The engine package do
 - Roblox's menu gets its start parameters at the right time (PR #4 reports it could stay at 1 fps).
 - Fixes for audio (a channel never closed) and networking (interrupted calls); `/proc` reads are served
   from memory.
-- Contributions by **Donas4Ceos** (PR #4), merged in parts after review. Native x86-64 mode
-  (`X86Native` in `data/tools.txt`) stays off by default: it is not tested here with the Roblox
-  version the app uses.
+- Contributions by **Donas4Ceos** (PR #4), merged in parts after review.
+- **Known**: some layered clothing can look wrong on the avatar (it already did in 01.002.000).
 
 **New in 01.002.000**
 

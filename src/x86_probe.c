@@ -206,10 +206,12 @@ static void x86_sync_from_split(const char *games_dir, const char *pkg, const ch
     }
 }
 
-so_module *x86_native_load(void) {
-    char args[160] = "", path[160] = "/data/hydroid/x86/libroblox.so";
-    int custom_path = 0;
-    const char *a = droid_tool_args("X86Native");
+// auto_path: the library the app got by itself (rbx_native.c), or NULL: tools.txt's
+so_module *x86_native_load(const char *auto_path) {
+    char args[160] = "", path[200] = "/data/hydroid/x86/libroblox.so";
+    int custom_path = auto_path != NULL;
+    if (auto_path) snprintf(path, sizeof path, "%s", auto_path);
+    const char *a = auto_path ? NULL : droid_tool_args("X86Native");
     if (a) snprintf(args, sizeof args, "%s", a);
     extern int x86_imports_trace;
     x86_imports_trace = 0; // direct imports by default (fast); tools.txt "X86Native trace" enables trace
@@ -225,7 +227,6 @@ so_module *x86_native_load(void) {
         return NULL;
     }
     droid_log("X86Native: %s, imports %s", path, x86_imports_trace ? "traced (CRASH x86 lines)" : "direct");
-    droid_notice("X86Native: Roblox's x86_64 library, natively...");
     extern int droid_x86_game;
     droid_x86_game = 1;
     void x86_thread_note_self(void); // x86_imports.c: a stall's dump names this thread too

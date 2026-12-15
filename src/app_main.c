@@ -48,6 +48,7 @@
 #include "game_file.h"
 #include "rbx_cache.h"
 #include "game_update.h" 
+#include "rbx_native.h"
 #include "arm_modules.h"
 #include "jni_impl.h"
 #include "java_layer.h"
@@ -1805,15 +1806,16 @@ static void run_apk(const char *file) {
         arm_set_exact_atomics(1);
         say(0, "arm: exact atomics (the exclusive monitor) for this game");
     }
-    if (droid_tool("X86Native") && !droid_tool("ForceArm64") && droid_game_in("com.roblox.")) {
-        // Opt-in only (tools.txt "X86Native [path] [trace]"): Roblox's native x86_64 library, taken
-        // from a config.x86_64 split or /data/hydroid/x86/libroblox.so. Still being tested, so it is
-        // never chosen by itself; the ARM64 path (dynarmic) below is the default. Without the
-        // library: ARM64.
-        so_module *x86_native_load(void);
+    const char *native_lib = NULL; // (rbx_native.c: got at the start, single_game_pick)
+    if (droid_game_in("com.roblox.") && !droid_tool("ForceArm64") && !droid_tool("X86Native")) native_lib = rbx_native_begin(rbx_native_version);
+    if (native_lib || (droid_tool("X86Native") && !droid_tool("ForceArm64") && droid_game_in("com.roblox."))) {
+        // Roblox's own x86-64 library, natively: the one the app got for the version tested so, or
+        // tools.txt "X86Native [path] [trace]" (any version). Without it, or if it doesn't load: the
+        // ARM64 path (dynarmic) below.
+        so_module *x86_native_load(const char *auto_path);
         const int prev_arm = droid_arm_game;
         droid_arm_game = 0;
-        so_module *m = x86_native_load();
+        so_module *m = x86_native_load(native_lib);
         if (m) {
             note_engine("GameActivity x86-64");
             pad_open();
@@ -2022,6 +2024,7 @@ int droid_lazy_fault(const void *addr); // linux_abi.c: lazy memory's first touc
 static void crash_handler(int sig, siginfo_t *info, void *ctx) {
     // not a crash: a page of memory the game reserved to be given when touched (Unreal Engine 5)
     if ((sig == SIGSEGV || sig == SIGBUS) && info && droid_lazy_fault(info->si_addr)) return;
+    rbx_native_crashed(); // (a native start of Roblox: counted for the next one)
     ucontext_t *uc = ctx;
     uint64_t rip = (uint64_t)UC_RIP(uc);
     { // first, to trace.txt with a bare write(): the log below takes locks the faulting thread may hold
@@ -2253,9 +2256,37 @@ static void upd_show(const char *text) {
     snprintf(upd_status, sizeof(upd_status), "%s", text);
     droid_log("update screen: %s", text);
 }
+static int native_asked; // the native library's download was tried in this start
+static int upd_job_update(void (*show)(const char *)) {
+    const int r = game_update_when_needed(upd_pkg, "/data/hydroid/games", "/data/hydroid/update.txt", UPDATE_MARKER, show);
+    if (r > 0) { // the new version's native library too, in the same screen (without it: the arm64 one)
+        const long long vc = game_installed_version("/data/hydroid/games", upd_pkg);
+        if (rbx_native_wanted(upd_pkg, vc) && !rbx_native_ready(vc)) native_asked = 1, rbx_native_get(vc, show);
+    }
+    return r;
+}
+static int upd_job_native(void (*show)(const char *)) { // 1: the library is here
+    native_asked = 1;
+    return rbx_native_get(rbx_native_version, show) == 0 ? 1 : -1;
+}
+typedef struct {
+    int (*job)(void (*show)(const char *)); // > 0 done, 0 nothing to do, < 0 failed
+    const char *title, *working, *done_title, *done, *failed, *foot;
+} upd_words;
+static const upd_words upd_update = {
+    upd_job_update, "Updating Roblox", "Downloading the new version", "Roblox updated", "Starting the new version...",
+    "The update didn't finish: starting the current version (it tries again next time)",
+    "Your Roblox account and settings stay. If anything fails, the current version starts."
+};
+static const upd_words upd_native = {
+    upd_job_native, "Preparing Roblox for PS5", "Downloading Roblox's faster version (only this once)", "Roblox is ready", "Starting...",
+    "The download didn't finish: starting the slower version (it tries again next time)",
+    "Your Roblox account and settings stay. If anything fails, the version you had starts."
+};
+static const upd_words *upd_now = &upd_update;
 static void *upd_thread(void *arg) {
     (void)arg;
-    upd_rc = game_update_when_needed(upd_pkg, "/data/hydroid/games", "/data/hydroid/update.txt", UPDATE_MARKER, upd_show);
+    upd_rc = upd_now->job(upd_show);
     __atomic_store_n(&upd_done, 1, __ATOMIC_RELEASE);
     return NULL;
 }
@@ -2270,19 +2301,19 @@ static void upd_frame(const char *title, const char *line, float frac, const cha
         if (frac > 0.005f) ui_rect(460, 540, 26 + (1000 - 26) * frac, 26, 13, 1, UI_RGBA(80, 160, 255, 1));
     }
     if (detail && detail[0]) ui_text(UI_TEXT_SMALL, UI_W / 2, 590, detail, UI_RGBA(160, 170, 195, 1), UI_ALIGN_CENTER);
-    ui_text(UI_TEXT_SMALL, UI_W / 2, 940, "Your Roblox account and settings stay. If anything fails, the current version starts.",
+    ui_text(UI_TEXT_SMALL, UI_W / 2, 940, upd_now->foot,
             UI_RGBA(120, 130, 155, 1), UI_ALIGN_CENTER);
     ui_frame_end();
 }
-// 1 when a new version went in. Without a request (update-needed.txt): nothing, at once.
-static int update_with_screen(const char *pkg) {
-    if (!pkg[0] || !update_requested(UPDATE_MARKER)) return 0;
-    upd_pkg = pkg;
+// The job with its progress on the screen: 1 when it did something
+static int job_with_screen(const upd_words *w) {
+    upd_now = w;
+    upd_done = 0;
     const int ui = ui_open() == 0 && ui_font_init(APP0 "/assets/fonts") == 0;
     if (!ui) { // (no screen of our own: as before, the console's notifications)
         say(0, "update screen: the UI didn't open: notifications instead");
         ui_close();
-        return game_update_when_needed(pkg, "/data/hydroid/games", "/data/hydroid/update.txt", UPDATE_MARKER, droid_show) > 0;
+        return w->job(droid_show) > 0;
     }
     pthread_t t;
     pthread_attr_t ta;
@@ -2305,15 +2336,19 @@ static int update_with_screen(const char *pkg) {
             else
                 snprintf(detail, sizeof(detail), "File %d of %d - %lld MB", at, n, got >> 20);
         }
-        upd_frame("Updating Roblox", at > 0 ? "Downloading the new version" : upd_status, frac, detail);
+        upd_frame(w->title, at > 0 ? w->working : upd_status, frac, detail);
     }
     const int ok = upd_rc > 0;
     for (int i = 0; i < 90; i++) // ~1.5 s: the result, then the game
-        upd_frame(ok ? "Roblox updated" : "Roblox", ok ? "Starting the new version..." :
-                  upd_rc < 0 ? "The update didn't finish: starting the current version (it tries again next time)" : "Starting...",
-                  ok ? 1.0f : -1, "");
+        upd_frame(ok ? w->done_title : "Roblox", ok ? w->done : upd_rc < 0 ? w->failed : "Starting...", ok ? 1.0f : -1, "");
     ui_close();
     return ok;
+}
+// 1 when a new version went in. Without a request (update-needed.txt): nothing, at once.
+static int update_with_screen(const char *pkg) {
+    if (!pkg[0] || !update_requested(UPDATE_MARKER)) return 0;
+    upd_pkg = pkg;
+    return job_with_screen(&upd_update);
 }
 
 // A one-game app (the "Subway Surfers" app): /app0/single_game.txt names its package, and that
@@ -2409,6 +2444,13 @@ static int single_game_pick(lib_game *g) {
             }
         }
         say(0, "one-game app: %s, its data in %s", g->path, g->dir);
+        if (roblox) { // Roblox's own x86-64 library for this version (rbx_native.h), got once
+            const long long vc = library_version_code(g->path);
+            if (rbx_native_wanted(pkg, vc)) {
+                rbx_native_version = vc;
+                if (!rbx_native_ready(vc) && !native_asked) job_with_screen(&upd_native);
+            } else say(0, "native: not used (version %lld): the arm64 library", vc);
+        }
         return 0;
     }
     say(1, "No game file: put the game's .apk or .xapk in /data/hydroid/games");

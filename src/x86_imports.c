@@ -418,6 +418,7 @@ static void x_pthread_exit(void *v) {
 void droid_log_flush(void); // app_main.c
 static uint64_t x_caller_off(void *ret);
 #define X_CALLER() ((unsigned long long)x_caller_off(__builtin_return_address(0)))
+void rbx_native_crashed(void);
 static void x_abort(void) {
     droid_log("x86: abort() from libroblox+%#llx", X_CALLER());
     droid_log_flush();
@@ -425,11 +426,13 @@ static void x_abort(void) {
 }
 static void x_exit_named(int code) {
     droid_log("x86: exit(%d) from libroblox+%#llx", code, X_CALLER());
+    if (code) rbx_native_crashed(); // rbx_native.c: the game ended itself with an error
     droid_log_flush();
     exit(code);
 }
 static void x_exit_now(int code) {
     droid_log("x86: _exit(%d) from libroblox+%#llx", code, X_CALLER());
+    if (code) rbx_native_crashed(); // rbx_native.c: the game ended itself with an error
     droid_log_flush();
     _exit(code);
 }

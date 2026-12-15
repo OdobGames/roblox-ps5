@@ -44,6 +44,15 @@ extern int update_want_x86;                               // the config.x86_64 s
 extern volatile long long update_got, update_total;       // the file downloading now: bytes in, of (-1 not known)
 extern volatile int update_file_at, update_file_n;        // which file of how many (0: none downloading)
 
+long long game_installed_version(const char *games_dir, const char *pkg); // the newest there (0: none)
+
+// One config split of one version ("x86_64", 22294) from the built-in source into dest, checked as
+// above (signed by one of pkg's built-in certificates, or by cert when it isn't NULL; the package,
+// the version, the split's name). 0: dest is there and good; -1: nothing left behind but a .part to go on from.
+int game_split_fetch(const char *pkg, long long version, const char *split, const char *cert, const char *dest,
+                     void (*show)(const char *text));
+extern const char *update_release_url; // "https://github.com/<source>/releases/download/<version>/<file>" (%s %lld %s)
+
 // For the Quick menu: 1 on (repo: its source), 0 turned off (repo: the source it would use), -1
 // no source anywhere
 int update_state(const char *config, char *repo, size_t repo_n);

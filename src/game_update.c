@@ -240,6 +240,8 @@ static long long installed_version(const char *folder, const char *pkg) {
     return best;
 }
 
+long long game_installed_version(const char *games_dir, const char *pkg) { return installed_version(games_dir, pkg); }
+
 const char *update_default_config = APP0 "/update.txt";
 
 // update.txt's text: the console's own (it outlives the app's updates), else the app's
@@ -414,6 +416,53 @@ int game_update_from(const char *pkg, const char *games_dir, const char *text, c
     rmdir(work);
     droid_log("update: version %lld in (%d file(s)); %d old file(s) in old/", rel.version, rel.n, no);
     return 1;
+}
+
+// ---- one split, for the version already here -------------------------------------------------
+
+const char *update_release_url = "https://github.com/%s/releases/download/%lld/%s";
+
+int game_split_fetch(const char *pkg, long long version, const char *split, const char *cert, const char *dest,
+                     void (*show)(const char *)) {
+    char name[160], url[600], want[64];
+    snprintf(want, sizeof(want), "config.%s", split);
+    snprintf(name, sizeof(name), "%s-%s-%lld.apk", pkg, want, version);
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+    snprintf(url, sizeof(url), update_release_url, update_default_source, version, name);
+#pragma GCC diagnostic pop
+    update_got = 0;
+    update_total = -1;
+    update_file_n = 1;
+    update_file_at = 1;
+    const int rc = download(url, dest, name, show);
+    update_file_at = 0;
+    if (rc != 0) {
+        droid_log("update: %s didn't download", name);
+        return -1;
+    }
+    uint8_t sha[32], trust[32];
+    char why[160] = "", p[128] = "", s[64] = "";
+    long long vc = 0;
+    int good = 0;
+    if (apk_verify(dest, sha, why, sizeof(why)) == 0) {
+        if (cert) good = hex32(cert, trust) && !memcmp(sha, trust, 32);
+        else
+            for (size_t i = 0; i < sizeof(known_certs) / sizeof(known_certs[0]); i++)
+                good |= !strcmp(known_certs[i].pkg, pkg) && hex32(known_certs[i].sha256, trust) && !memcmp(sha, trust, 32);
+        if (!good) snprintf(why, sizeof(why), "signed by a certificate not trusted");
+        else if (apk_split_info(dest, s, sizeof(s), p, sizeof(p), &vc) != 1 || strcmp(p, pkg) || strcmp(s, want) || vc != version) {
+            snprintf(why, sizeof(why), "it is %s %s %lld", p, s, vc);
+            good = 0;
+        }
+    }
+    if (!good) {
+        droid_log("update: %s refused: %s", name, why);
+        unlink(dest);
+        return -1;
+    }
+    droid_log("update: %s: signature ok", name);
+    return 0;
 }
 
 // ---- only when the game stopped working ----------------------------------------------------

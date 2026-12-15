@@ -36,6 +36,10 @@ cert=$(python3 -I "$repo/tests/update_fixtures.py" "$work/update")
 build test_game_update "$repo/tests/test_game_update.c" "$repo/src/game_update.c" "$repo/src/game_file.c" "$repo/src/apk_verify.c"
 "$work/test_game_update" "$work/update" "$cert"
 
+mkdir -p "$work/native"
+build test_rbx_native -DNATIVE_DIR="\"$work/native\"" -pthread "$repo/tests/test_rbx_native.c" "$repo/src/rbx_native.c"
+"$work/test_rbx_native"
+
 build test_store_guard -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION "$repo/tests/test_store_guard.c" "$repo/src/store_guard.c" "$repo/third_party/sqlite/sqlite3.c"
 "$work/test_store_guard" "$work/store"
 

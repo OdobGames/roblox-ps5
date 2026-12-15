@@ -224,6 +224,24 @@ int main(int argc, char **argv) {
     CHECK(game_update_when_needed("com.example.game", games, cfg, marker, shown) == 0 && requests == at && update_requested(marker));
     unlink(marker);
 
+    // one split of one version (Roblox's native library): checked the same way
+    char split[600];
+    snprintf(split, sizeof split, "%s/split.apk", games);
+    char ln[700], to[800];
+    snprintf(ln, sizeof ln, "%s/v200", serve);
+    symlink(".", ln); // <version>/<file>
+    snprintf(ln, sizeof ln, "%s/w200", serve);
+    mkdir(ln, 0777);
+    snprintf(to, sizeof to, "%s/com.example.game-config.x86_64-200.apk", ln);
+    symlink("../com.example.game-200.apk", to); // the base under the split's name
+    update_release_url = "https://example.test/%.0sv%lld/%s";
+    CHECK(game_split_fetch("com.example.game", 200, "x86_64", cert, split, shown) == 0 && exists(games, "split.apk"));
+    unlink(split);
+    CHECK(game_split_fetch("com.example.game", 200, "x86_64", NULL, split, shown) == -1 && !exists(games, "split.apk")); // not trusted
+    CHECK(game_split_fetch("com.example.game", 201, "x86_64", cert, split, shown) == -1 && !exists(games, "split.apk")); // not there
+    update_release_url = "https://example.test/%.0sw%lld/%s";
+    CHECK(game_split_fetch("com.example.game", 200, "x86_64", cert, split, shown) == -1 && !exists(games, "split.apk")); // the base, not the split
+
     if (failures) fprintf(stderr, "%d check(s) failed\n", failures);
     else printf("test_game_update: all checks passed\n");
     return failures != 0;
