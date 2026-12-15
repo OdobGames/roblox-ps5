@@ -70,6 +70,7 @@ static int allocator_arg(const char *n) {
     return -1;
 }
 
+unsigned long droid_frames_shown; // frames the game has presented (gameactivity_host.c: repeated presses)
 // X86Native's per-command stubs (native_stub, below)
 #define NATIVE_STUBS 1024
 static struct { const char *name; void *host, *stub; } made[NATIVE_STUBS];
@@ -1693,6 +1694,7 @@ static VkResult VKAPI_CALL b_vkQueuePresentKHR(VkQueue q, const VkPresentInfoKHR
             if (pthread_create(&w, NULL, x86_frame_watch, c) == 0) pthread_detach(w);
         }
     }
+    __atomic_add_fetch(&droid_frames_shown, 1, __ATOMIC_RELAXED);
     if (presents++ == 0) {
         droid_log("vulkan: first frame presented (%d)", r);
         droid_startup_frame("Vulkan");

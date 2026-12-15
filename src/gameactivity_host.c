@@ -871,6 +871,21 @@ static void rbx_gp_connect(void) {
 static volatile int rbx_gp_post_home_log; // log a few events after returning to Home
 static void rbx_gp_button(int key, int down) {
     if (!rbx_gp_up || key < 0 || key > 127 || rbx_gp_down[key] == down) return;
+    // Cross again before the screen has answered the last one (a menu frozen while it loads): not
+    // given. Three presses in such a wait made Roblox join twice, 1 s apart, tearing the first join
+    // down halfway; that session ended by itself 23 s later (2026-12-15)
+    if (key == 96 && down) {
+        extern unsigned long droid_frames_shown; // vulkan_bridge.c
+        static unsigned long last_frame;
+        static int any, dropped;
+        const unsigned long now = __atomic_load_n(&droid_frames_shown, __ATOMIC_RELAXED);
+        if (any && now - last_frame < 3) {
+            if (dropped++ < 20) droid_log("roblox: Cross again with no new frame since the last: not given");
+            return;
+        }
+        any = 1;
+        last_frame = now;
+    }
     rbx_gp_down[key] = (unsigned char)down;
     const uint64_t xr[5] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls, RBX_GP_DEV, (uint64_t)key, (uint64_t)down };
     rbx_call(rbx_gp_fn[3], xr, 5, NULL, 0);

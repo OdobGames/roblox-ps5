@@ -1807,9 +1807,9 @@ static void run_apk(const char *file) {
     }
     if (droid_tool("X86Native") && !droid_tool("ForceArm64") && droid_game_in("com.roblox.")) {
         // Opt-in only (tools.txt "X86Native [path] [trace]"): Roblox's native x86_64 library, taken
-        // from a config.x86_64 split or /data/hydroid/x86/libroblox.so. Its raw system call sites are
-        // known for one Roblox build only (x86_imports.c: rbx_syscall_sites), so it is never chosen
-        // by itself; the ARM64 path (dynarmic) below is the default. Without the library: ARM64.
+        // from a config.x86_64 split or /data/hydroid/x86/libroblox.so. Still being tested, so it is
+        // never chosen by itself; the ARM64 path (dynarmic) below is the default. Without the
+        // library: ARM64.
         so_module *x86_native_load(void);
         const int prev_arm = droid_arm_game;
         droid_arm_game = 0;
