@@ -1618,8 +1618,6 @@ static char *rbx_client_settings(void) {
     }
     // Local override file Roblox reads last (wins over cache/cache/flag_cache.dat):
     // - FFlagSlowDownRendering=False: disables 10 s 1-fps startup render throttle.
-    // - FFlagEnableSeamlessForceOTAUpdate2=False: prevents launchUGCGame(stage:LuaApp) from
-    //   destroying RenderView[1] on the 2nd game (76 s shadercachevk write + RenderJob stall).
     {
         char dir[500], path[560];
         snprintf(dir, sizeof(dir), "%s/files/exe", game_data_dir);
@@ -1627,15 +1625,16 @@ static char *rbx_client_settings(void) {
         snprintf(dir, sizeof(dir), "%s/files/exe/ClientSettings", game_data_dir);
         mkdir(dir, 0777);
         snprintf(path, sizeof(path), "%s/ClientAppSettings.json", dir);
-        // Only with tools.txt "RbxLocalFlags": with this file in place, a game played eight times
-        // before without errors logged 152 AssetDelivery403InvalidPermission and an aborted asset
-        // prewarm stream (01.003.000 test); the flags below still go in the settings' JSON
-        if (droid_tool("RbxSlowStartup") || !droid_tool("RbxLocalFlags")) {
-            if (unlink(path) == 0) droid_log("roblox: %s removed (local flag override off)", path);
-        } else {
+        // FFlagSlowDownRendering only works from this file (in the settings' JSON it changed nothing):
+        // with it a heavy game (120189115846709) loaded in 15 s; without it three joins sat at about
+        // 1 fps for 255 s, 109 s (left) and 250 s (still loading) - 2026-12-15.
+        // FFlagEnableSeamlessForceOTAUpdate2=False is out: AssetDelivery403 only came with it
+        // (tools.txt "RbxNoSeamlessOTA" puts it back, for a test)
+        if (droid_tool("RbxSlowStartup")) unlink(path);
+        else {
             char over[600];
-            snprintf(over, sizeof(over), "{\"FFlagSlowDownRendering\":\"False\",\"FLogUserInputProfile\":\"0\","
-                     "\"FFlagEnableSeamlessForceOTAUpdate2\":\"False\"%s%s%s}",
+            snprintf(over, sizeof(over), "{\"FFlagSlowDownRendering\":\"False\",\"FLogUserInputProfile\":\"0\"%s%s%s%s}",
+                     droid_tool("RbxNoSeamlessOTA") ? ",\"FFlagEnableSeamlessForceOTAUpdate2\":\"False\"" : "",
                      droid_tool("RbxSurfaceLog") ? ",\"FLogSurfaceController\":\"7\",\"FLogSurfaceControllerDebug\":\"7\",\"FLogNativeEngine\":\"7\"" : "",
                      droid_tool("RbxCodegenLog") || droid_tool("RbxCodegenAll") ? ",\"FLogLuauRuntimeCodegen\":\"7\"" : "",
                      droid_tool("RbxCodegenAll") ? ",\"FFlagDebugLuauCodegenAll\":\"True\",\"DFFlagDebugLuauCodegenAll\":\"True\"" : "");
