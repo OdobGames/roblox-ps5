@@ -24,7 +24,7 @@ dyn_out=${DYNARMIC_OUT:-$HOME/ps5/ps5droid/build-dynarmic}
 boost=${BOOST_DIR:-$HOME/ps5/ps5droid/third_party/boost}
 zlib=${ZLIB_DIR:-$vk/.deps/native/zlib/zlib-1.3.2}
 gles=${GLES:-ps5-opengl}
-export PS5_CLANG=${PS5_CLANG:-$(command -v clang || command -v clang-18)}
+export PS5_CLANG=${PS5_CLANG:-$(command -v clang-18 || command -v clang)} # (clang-18 first: newer clang breaks arm_imports.c va_list)
 
 title_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["titleId"])' "$param")
 cc() { PS5_PAYLOAD_SDK="$sdk" sh "$vk/tooling/prospero-clang18" "$@"; }
@@ -53,7 +53,7 @@ mbedtls_lib=${MBEDTLS_OUT:-$HOME/ps5/ps5droid/build-mbedtls}/ps5/libmbedtls_all.
 ffmpeg=${FFMPEG_PREFIX:-$HOME/ps5/vlc-ps5/prefix-ps5}
 ffmpeg_libs=("$ffmpeg/lib/libavformat.a" "$ffmpeg/lib/libavcodec.a" "$ffmpeg/lib/libswscale.a"
     "$ffmpeg/lib/libswresample.a" "$ffmpeg/lib/libavutil.a")
-cflags=(-O2 -march=znver2 -Wall -std=gnu11 -I"$repo/src" -I"$fjni" -I"$repo/src/compat" -I"$mbedtls_src/include"
+cflags=(-O2 -march=znver2 -Wall -Wframe-larger-than=16384 -std=gnu11 -I"$repo/src" -I"$fjni" -I"$repo/src/compat" -I"$mbedtls_src/include"
     -I"$repo/third_party" -idirafter "$ffmpeg/include" '-DMBEDTLS_USER_CONFIG_FILE="mbedtls_hydroid.h"')
 cc "${cflags[@]}" -c "$repo/src/app_main.c" -o "$work/obj/app_main.o"
 cc "${cflags[@]}" -c "$repo/src/soloader.c" -o "$work/obj/soloader.o"

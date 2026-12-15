@@ -430,8 +430,9 @@ int32_t AAudioStream_requestStart(aaudio_stream *s) {
     return AAUDIO_OK;
 }
 int32_t AAudioStream_requestStop(aaudio_stream *s) {
-    droid_log("AAudio: port %#x stopped by the game", s->port);
+    if (!s) return AAUDIO_OK;
     if (s->state == AAUDIO_STREAM_STATE_STARTED) {
+        droid_log("AAudio: port %#x stopped by the game", s->port);
         s->state = AAUDIO_STREAM_STATE_STOPPED;
         if (s->has_thread) pthread_join(s->thread, NULL);
         s->has_thread = 0;
@@ -483,7 +484,12 @@ int32_t AAudioStream_write(aaudio_stream *s, const void *buffer, int32_t frames,
 }
 int32_t AAudioStream_requestPause(aaudio_stream *s) { return AAudioStream_requestStop(s); }
 int32_t AAudioStream_close(aaudio_stream *s) {
+    if (!s) return AAUDIO_OK;
     AAudioStream_requestStop(s);
+    if (s->port >= 0) {
+        sceAudioOutClose(s->port);
+        s->port = -1;
+    }
     free(s);
     return AAUDIO_OK;
 }
@@ -535,6 +541,9 @@ static int log_min_prio(void) {
 
 void rbx_signin_hint(int challenge); // gameactivity_host.c
 void arm_threads_report(void);       // arm_cpu.cpp
+void rbx_gp_rejoin(void);            // gameactivity_host.c: a teleport / new server, announce the pad again
+void rbx_gp_home_return(void);       // gameactivity_host.c: onLuaAppDidReturn (Home active again: rebind UserInput + pad)
+void droid_io_quiet(int ms);         // linux_abi.c: pause background cache flush/unlink during transitions
 // Leaving an experience freezes the screen for 7 to 110 s (the menu's scene, "Future is bright", made
 // late), then its pictures and videos slow to come: sample what every thread is doing from the leave
 // until 30 s after the menu draws again - every second for 20 s, then every 3 s, at most 60 samples -
@@ -562,6 +571,13 @@ static void *leave_sampler(void *arg) {
     return NULL;
 }
 int __android_log_write(int prio, const char *tag, const char *text) {
+    if (text && (strstr(text, "returnToLuaApp: (stage:UGCGame)") || strstr(text, "leaveUGCGameInternal")))
+        droid_io_quiet(12000);
+    if (text && strstr(text, "launchUGCGame:"))
+        droid_io_quiet(12000);
+    if (text && strstr(text, "onLuaAppDidReturn"))
+        rbx_gp_home_return();
+    if (text && (strstr(text, "doTeleport") || strstr(text, "Teleported") || strstr(text, "Client:Disconnect"))) rbx_gp_rejoin();
     if (tag && text && tag[0] == 'R' && !strcmp(tag, "Roblox") && strstr(text, "SingleSurfaceApp] leaveUGCGameInternal")) {
         extern int droid_tool(const char *name); // game_settings.c: tools.txt "LeaveScope" turns the sampler on
         if (droid_tool("LeaveScope") && !__atomic_exchange_n(&leave_sampler_busy, 1, __ATOMIC_ACQ_REL)) {

@@ -207,6 +207,36 @@ static void *registered(const char *name) {
     return p;
 }
 
+// The game told it goes away, as Android does before an app ends (Close Game in the quick menu):
+// focus lost, paused, stopped. Roblox writes its own caches then - its compiled Vulkan pipelines
+// (shadercachevk.bin: a temp file renamed) among them - which a console title killed outright never
+// did. Then 2 s for its threads to write, and the caller ends the app.
+static void *ga_activity;
+static int64_t ga_handle;
+void droid_log_flush(void);
+void droid_game_going_away(void) {
+    void vulkan_pipeline_cache_flush(void) __attribute__((weak));
+    if (vulkan_pipeline_cache_flush) vulkan_pipeline_cache_flush();
+    if (!ga_handle || !game) return;
+    typedef void (*h_fn)(void *, void *, int64_t);
+    typedef void (*h_bool_fn)(void *, void *, int64_t, int32_t);
+    h_bool_fn on_focus = (h_bool_fn)jni_find_native("onWindowFocusChangedNative");
+    h_fn on_pause = (h_fn)jni_find_native("onPauseNative"), on_stop = (h_fn)jni_find_native("onStopNative");
+    void *e = game->arm64 ? arm_jni_env() : env; // (this thread's own JNI env)
+    if (on_focus) on_focus(e, ga_activity, ga_handle, 0);
+    if (on_pause) on_pause(e, ga_activity, ga_handle);
+    if (on_stop) on_stop(e, ga_activity, ga_handle);
+    droid_log("gameactivity: the game told it goes away (focus lost%s%s): 2 s for it to save", on_pause ? ", paused" : "",
+              on_stop ? ", stopped" : "");
+    droid_log_flush();
+    usleep(250000);
+    { void droid_ramdb_flush(void); droid_ramdb_flush(); }
+    droid_log_flush();
+    usleep(1500000);
+    { void droid_ramdb_flush(void); droid_ramdb_flush(); }
+    droid_log_flush();
+}
+
 // the ARM address behind a registered native (our trampoline: mov r10, <guest>; mov r11, ...)
 static uint64_t guest_of(void *tramp) {
     const uint8_t *p = tramp;
@@ -263,8 +293,6 @@ static void rbx_mouse_move(float x, float y, float dx, float dy) {
 }
 static int rbx_gp_mode; // 1: the pad is a gamepad for Roblox, 0: the cursor / touchpad as touchscreen
 static void rbx_gp_tick(void);
-static void *ga_activity;
-static int64_t ga_handle;
 static int64_t now_ms_i(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -502,6 +530,7 @@ static void rbx_gp_connect(void) {
     rbx_gp_up = 1;
     droid_log("roblox: gamepad connected (id %d, type %d): 14 keys, 8 axes", RBX_GP_DEV, RBX_GP_TYPE);
 }
+static volatile int rbx_gp_post_home_log;
 static void rbx_gp_button(int key, int down) {
     if (!rbx_gp_up || key < 0 || key > 127 || rbx_gp_down[key] == down) return;
     rbx_gp_down[key] = (unsigned char)down;
@@ -509,7 +538,10 @@ static void rbx_gp_button(int key, int down) {
     rbx_call(rbx_gp_fn[3], xr, 5, NULL, 0);
     static int told, base_diag;
     if (!base_diag && down) { base_diag = 1; rbx_input_diag("baseline-luaapp"); }
-    if (told++ < 24) droid_log("roblox: gamepad button %d %s", key, down ? "down" : "up");
+    told++;
+    const int post = rbx_gp_post_home_log > 0;
+    if (post) rbx_gp_post_home_log--;
+    if (told <= 24 || told % 200 == 0 || post) droid_log("roblox: gamepad button %d %s (#%d)", key, down ? "down" : "up", told);
     if (rbx_diag_post_leave_btns > 0) {
         rbx_diag_post_leave_btns--;
         droid_log("roblox: post-leave gamepad button %d %s (gp_mode=%d gp_up=%d)", key, down ? "down" : "up", rbx_gp_mode, rbx_gp_up);
@@ -524,7 +556,9 @@ static void rbx_gp_axis(int idx, int axis, float x, float y, float z) {
     const float fr[3] = { x, y, z };
     rbx_call(rbx_gp_fn[4], xr, 4, fr, 3);
     static int told;
-    if (told++ < 12) droid_log("roblox: gamepad axis %d (%.2f, %.2f, %.2f)", axis, x, y, z);
+    const int post = rbx_gp_post_home_log > 0 && (fabsf(x) > 0.3f || fabsf(y) > 0.3f || fabsf(z) > 0.3f);
+    if (post) rbx_gp_post_home_log--;
+    if (told++ < 12 || post) droid_log("roblox: gamepad axis %d (%.2f, %.2f, %.2f)", axis, x, y, z);
 }
 // uk/f$e.onGenericMotion: the left stick as axes 0 and 1 (x, -y), the right one (Z, RZ) as 11 and 14, the triggers 17 / 18, the hat 15 / 16
 static void rbx_gp_motion(const droid_input_event *e) {
@@ -548,13 +582,20 @@ static void rbx_gp_release_all(void) {
     memset(&z, 0, sizeof(z));
     rbx_gp_motion(&z);
 }
+static volatile int64_t rbx_gp_rejoin_at; // when a teleport / server disconnect was seen (0: none)
+static int64_t rbx_gp_reconn_at;          // step 2 of resync: reconnect after async DisconnectTask finishes
+static const char *rbx_gp_reconn_why;
+static void rbx_gp_resync(void);
 static void rbx_gp_switch(int to_gamepad) {
     if (to_gamepad) {
         ga_click = ga_cross = ga_r2 = 0; // the cursor's finger lets go
         ga_cursor_hold();
         cursor_sx = cursor_sy = 0;
         rbx_gp_mode = 1;
-        rbx_gp_connect();
+        if (!rbx_gp_up && !rbx_gp_reconn_at) {
+            rbx_gp_connect();
+            rbx_gp_rejoin_at = 0; // just connected cleanly: don't immediately disconnect + reconnect
+        }
         rbx_stick_m = 0;
         rbx_stick_since = 0;
         droid_notice("Roblox: gamepad mode. Click the touchpad for the mouse cursor.");
@@ -563,7 +604,11 @@ static void rbx_gp_switch(int to_gamepad) {
         rbx_stick_m = 0;
         rbx_stick_since = 0;
         rbx_gp_release_all();
-        if (rbx_gp_up) {
+        // Keep the gamepad connected in Roblox (as on Android when touching the screen): calling
+        // nativeGamepadDisconnectEvent here tears down LuaApp's gamepad focus if the user leaves
+        // a game from cursor mode. (tools.txt "RbxDisconnectOnCursor" restores the old disconnect.)
+        extern int droid_tool(const char *name);
+        if (rbx_gp_up && droid_tool("RbxDisconnectOnCursor")) {
             const uint64_t xr[3] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls, RBX_GP_DEV };
             rbx_call(rbx_gp_fn[5], xr, 3, NULL, 0);
             rbx_gp_up = 0;
@@ -697,7 +742,40 @@ static void rbx_remote_tick(void) {
     }
 }
 
+static volatile int64_t rbx_gp_rejoin_at;
+static const char *rbx_gp_reconn_why;
+extern int droid_pad_epoch; // app_main.c
+void rbx_gp_rejoin(void) { rbx_gp_rejoin_at = now_ms_i(); }
+void rbx_gp_home_return(void) {
+    rbx_gp_rejoin_at = 0;
+    rbx_gp_post_home_log = 8;
+}
+static void rbx_gp_resync(void) {
+    static int epoch_seen;
+    const int64_t t = now_ms_i();
+    if (rbx_gp_reconn_at) {
+        if (t < rbx_gp_reconn_at) return;
+        rbx_gp_reconn_at = 0;
+        if (rbx_gp_bad || rbx_gp_up) return;
+        droid_log("roblox: %s: announcing the gamepad again", rbx_gp_reconn_why ? rbx_gp_reconn_why : "resync");
+        rbx_gp_connect();
+        return;
+    }
+    const char *why = NULL;
+    if (droid_pad_epoch != epoch_seen) { epoch_seen = droid_pad_epoch; why = "controller back"; }
+    else if (rbx_gp_rejoin_at && t - rbx_gp_rejoin_at >= 2000) { rbx_gp_rejoin_at = 0; why = "teleport / new session"; }
+    if (!why || rbx_gp_bad) return;
+    if (rbx_gp_up) {
+        rbx_gp_release_all();
+        const uint64_t xr[3] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls, RBX_GP_DEV };
+        rbx_call(rbx_gp_fn[5], xr, 3, NULL, 0);
+        rbx_gp_up = 0;
+    }
+    rbx_gp_reconn_at = t + 100;
+    rbx_gp_reconn_why = why;
+}
 static void rbx_gp_tick(void) {
+    rbx_gp_resync();
     static int off = -1;
     if (off < 0) {
         extern int droid_tool(const char *name); // game_settings.c
@@ -923,9 +1001,38 @@ static int rbx_json_set_flag(char **json_p, const char *key, const char *val) {
     *json_p = out;
     return 1;
 }
-static char *rbx_client_settings(void) {
-    char cache[500];
-    snprintf(cache, sizeof(cache), "%s/client_settings.json", game_dir);
+static int rbx_settings_write_atomic(const char *path, const char *data, size_t len) {
+    char tmp[520];
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return -1;
+    const int ok = fwrite(data, 1, len, f) == len;
+    fclose(f);
+    if (ok && rename(tmp, path) == 0) return 0;
+    unlink(tmp);
+    return -1;
+}
+static char *rbx_settings_read_file(const char *path, long *out_len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *json = n > 100 && n < (32L << 20) ? malloc((size_t)n + 1) : NULL;
+    if (json && fread(json, 1, (size_t)n, f) == (size_t)n) {
+        json[n] = 0;
+        if (out_len) *out_len = n;
+    } else {
+        free(json);
+        json = NULL;
+    }
+    fclose(f);
+    return json;
+}
+// Refresh cached client_settings.json in the background so startup doesn't block ~0.6-1.5 s on HTTPS.
+static void *rbx_settings_refresh(void *arg) {
+    char *cache = arg;
+    sleep(5); // let Home's own initial network burst go first
     https_req rq;
     memset(&rq, 0, sizeof(rq));
     rq.method = "GET";
@@ -933,28 +1040,83 @@ static char *rbx_client_settings(void) {
     rq.headers = "Accept: application/json\r\nUser-Agent: Roblox/AndroidApp\r\n";
     https_resp rs;
     memset(&rs, 0, sizeof(rs));
-    char *json = NULL;
     if (https_request(&rq, &rs) && rs.status == 200 && rs.body && rs.len > 100) {
-        json = strdup(rs.body);
-        FILE *f = fopen(cache, "wb");
-        if (f) { fwrite(rs.body, 1, rs.len, f); fclose(f); }
-        droid_log("roblox: client settings downloaded (%zu bytes)", rs.len);
-    } else {
-        droid_log("roblox: client settings download failed (status %d)", rs.status);
-        FILE *f = fopen(cache, "rb");
-        if (f) {
-            fseek(f, 0, SEEK_END);
-            long n = ftell(f);
-            fseek(f, 0, SEEK_SET);
-            json = n > 0 ? malloc((size_t)n + 1) : NULL;
-            if (json && fread(json, 1, (size_t)n, f) == (size_t)n) { json[n] = 0; droid_log("roblox: client settings from the cache (%ld bytes)", n); }
-            else { free(json); json = NULL; }
-            fclose(f);
-        }
+        if (rbx_settings_write_atomic(cache, rs.body, rs.len) == 0)
+            droid_log("roblox: client settings refreshed in background (%zu bytes)", rs.len);
     }
     https_resp_free(&rs);
-    // tools.txt "RbxFLog": Roblox's own log categories on (FLog levels are fast flags: put them in the settings it gets)
-    extern int droid_tool(const char *name); // game_settings.c
+    free(cache);
+    return NULL;
+}
+static char *rbx_client_settings(void) {
+    char cache[500];
+    snprintf(cache, sizeof(cache), "%s/client_settings.json", game_dir);
+    char *json = NULL;
+    struct stat st;
+    const time_t now = time(NULL);
+    if (!droid_tool("RbxFreshSettings") && stat(cache, &st) == 0 && st.st_size > 100 &&
+        now >= st.st_mtime && (now - st.st_mtime) < 6 * 3600) {
+        long n = 0;
+        json = rbx_settings_read_file(cache, &n);
+        if (json) {
+            const long age = (long)(now - st.st_mtime);
+            droid_log("roblox: client settings from cache (%ld bytes, %ld s old)", n, age);
+            if (age > 1800) {
+                char *cp = strdup(cache);
+                pthread_t t;
+                if (cp && pthread_create(&t, NULL, rbx_settings_refresh, cp) == 0) pthread_detach(t);
+                else free(cp);
+            }
+        }
+    }
+    if (!json) {
+        https_req rq;
+        memset(&rq, 0, sizeof(rq));
+        rq.method = "GET";
+        rq.url = "https://clientsettingscdn.roblox.com/v2/settings/application/AndroidApp";
+        rq.headers = "Accept: application/json\r\nUser-Agent: Roblox/AndroidApp\r\n";
+        https_resp rs;
+        memset(&rs, 0, sizeof(rs));
+        if (https_request(&rq, &rs) && rs.status == 200 && rs.body && rs.len > 100) {
+            json = strdup(rs.body);
+            rbx_settings_write_atomic(cache, rs.body, rs.len);
+            droid_log("roblox: client settings downloaded (%zu bytes)", rs.len);
+        } else {
+            droid_log("roblox: client settings download failed (status %d)", rs.status);
+            long n = 0;
+            json = rbx_settings_read_file(cache, &n);
+            if (json) droid_log("roblox: client settings from the cache (%ld bytes)", n);
+        }
+        https_resp_free(&rs);
+    }
+    // Local override file Roblox reads last (wins over cache/cache/flag_cache.dat):
+    // - FFlagSlowDownRendering=False: disables 10 s 1-fps startup render throttle.
+    // - FFlagEnableSeamlessForceOTAUpdate2=False: prevents launchUGCGame(stage:LuaApp) from
+    //   destroying RenderView[1] on the 2nd game (76 s shadercachevk write + RenderJob stall).
+    {
+        char dir[500], path[560];
+        snprintf(dir, sizeof(dir), "%s/files/exe", game_data_dir);
+        mkdir(dir, 0777);
+        snprintf(dir, sizeof(dir), "%s/files/exe/ClientSettings", game_data_dir);
+        mkdir(dir, 0777);
+        snprintf(path, sizeof(path), "%s/ClientAppSettings.json", dir);
+        if (droid_tool("RbxSlowStartup")) unlink(path);
+        else {
+            char over[600];
+            snprintf(over, sizeof(over), "{\"FFlagSlowDownRendering\":\"False\",\"FLogUserInputProfile\":\"0\","
+                     "\"FFlagEnableSeamlessForceOTAUpdate2\":\"False\"%s%s%s}",
+                     droid_tool("RbxSurfaceLog") ? ",\"FLogSurfaceController\":\"7\",\"FLogSurfaceControllerDebug\":\"7\",\"FLogNativeEngine\":\"7\"" : "",
+                     droid_tool("RbxCodegenLog") || droid_tool("RbxCodegenAll") ? ",\"FLogLuauRuntimeCodegen\":\"7\"" : "",
+                     droid_tool("RbxCodegenAll") ? ",\"FFlagDebugLuauCodegenAll\":\"True\",\"DFFlagDebugLuauCodegenAll\":\"True\"" : "");
+            droid_log("roblox: %s written (%s)", path,
+                      rbx_settings_write_atomic(path, over, strlen(over)) == 0 ? "ok" : "FAILED");
+        }
+    }
+    if (json && !droid_tool("RbxSlowStartup")) {
+        rbx_json_set_flag(&json, "FFlagSlowDownRendering", "False");
+        rbx_json_set_flag(&json, "FFlagEnableSeamlessForceOTAUpdate2", "False");
+        droid_log("roblox: FFlagSlowDownRendering=False, FFlagEnableSeamlessForceOTAUpdate2=False");
+    }
     if (json && !droid_tool("NoRbxPerfFlags")) {
         // PS5 hardware profile: lift mobile-phone asset/mesh/texture/streaming throttles.
         static const struct { const char *k, *v; } perf_flags[] = {
@@ -992,6 +1154,7 @@ static char *rbx_client_settings(void) {
             applied += rbx_json_set_flag(&json, perf_flags[i].k, perf_flags[i].v);
         droid_log("roblox: applied %d PS5 performance FastFlags", applied);
     }
+    // tools.txt "RbxFLog": Roblox's own log categories on (FLog levels are fast flags: put them in the settings it gets)
     if (json && droid_tool("RbxFLog")) {
         static const char add[] = "\"FLogNativeDM\":\"7\",\"FLogAppBridge\":\"7\",\"FLogGraphics\":\"7\",\"FLogVulkan\":\"7\","
                                   "\"FLogRender\":\"7\",\"FLogTaskScheduler\":\"7\",\"FLogAppShell\":\"7\",\"FLogNative\":\"7\","

@@ -23,6 +23,7 @@
 #include <execinfo.h>
 #endif
 #include <time.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <pthread.h>
 
@@ -60,6 +61,7 @@ int scePadInit(void);
 int scePadOpen(int32_t user_id, int32_t type, int32_t index, const void *params);
 // the classic two motors (VLC-PS5's): mode 2 ("compatible") first, then their strengths 0-255
 typedef struct { uint8_t large_motor, small_motor; } pad_vibration;
+int scePadClose(int32_t handle);
 int scePadSetVibrationMode(int32_t handle, int32_t mode);
 int scePadSetMotionSensorState(int32_t handle, int32_t enable);
 int scePadSetVibration(int32_t handle, const pad_vibration *vibration);
@@ -81,7 +83,7 @@ void droid_bench(const char *file);     // linux_abi.c
 void droid_readahead(const char *path); // linux_abi.c
 void droid_log_managed_exceptions(void); // bionic_shim.c
 
-static FILE *log_file;
+static int log_fd = -1;
 
 static void notify(const char *msg) {
     struct notification_request n;
@@ -216,11 +218,16 @@ static void log_flush_now(void) {
         log_tail += n;
         pthread_mutex_unlock(&log_lock);
         if (!n) break;
-        if (log_file) fwrite(out, 1, n, log_file);
+        if (log_fd >= 0) {
+            for (size_t off = 0; off < n;) {
+                ssize_t w = write(log_fd, out + off, n - off);
+                if (w <= 0) break;
+                off += (size_t)w;
+            }
+        }
         fwrite(out, 1, n, stderr);
         net_put(out, n); // the live log's reader (log_server)
     }
-    if (log_file) fflush(log_file);
     fflush(stderr);
     pthread_mutex_unlock(&out_lock);
 }
@@ -232,6 +239,8 @@ static void log_flush_now(void) {
 // behind it and a game stayed on its loading screen (2026-12-09). The marker goes now; a run that
 // dies before this still gets the careful log next time.
 void droid_run_marker_clear(void);
+int droid_tool(const char *name);
+extern int droid_log_detail;
 static volatile int log_sync_healthy; // this run is a healthy one: the log as usual (log_sync)
 static void healthy_run_check(void) {
     static int done;
@@ -240,19 +249,31 @@ static void healthy_run_check(void) {
     done = 1;
     droid_run_marker_clear();
     log_sync_healthy = 1; // (this run too: no more line-by-line writes from now on)
+    if (!droid_tool("SyncLog")) droid_log_detail = 0;
     droid_log("log: 90 s in and running - a close from here on is not a silent end (the log as usual from now on)");
 }
 static int rbx_running;
+static int log_sync(void);
 static void *log_writer(void *arg) {
     (void)arg;
     unsigned ticks = 0;
     for (;;) {
-        int rbx = __atomic_load_n(&rbx_running, __ATOMIC_ACQUIRE);
-        // Batch writes on external installs. Explicit flushes and crashes stay immediate.
-        usleep(rbx ? 500000 : 50000);
-        log_flush_now();
+        const int rbx = __atomic_load_n(&rbx_running, __ATOMIC_ACQUIRE);
+        if (log_sync()) {
+            usleep(50 * 1000);
+            log_flush_now();
+            ticks = 0;
+        } else {
+            usleep(250 * 1000);
+            pthread_mutex_lock(&log_lock);
+            const size_t pending = log_head - log_tail;
+            pthread_mutex_unlock(&log_lock);
+            if (++ticks % 8 == 0 || pending >= 32768) { // flush every 2 s or on 32 KB burst (less /data write pressure)
+                if (pending) log_flush_now();
+            }
+        }
+        if (rbx && ticks % 20 == 0) rbx_cache_tick();
         healthy_run_check();
-        if (rbx && ++ticks % 10 == 0) rbx_cache_tick();
     }
     return NULL;
 }
@@ -523,6 +544,57 @@ static void pad_open(void) {
         pad, rumble_ok ? "on" : "off", mode, motion_rc);
 }
 
+// The pad's watchdog: a controller that drops (its battery, Bluetooth, turned off and on) or a
+// handle that stops reading used to leave the game with no input until it was closed. Now each
+// read goes through pad_read: it logs the drop and the return, and reopens the handle when reads
+// keep failing or the controller stays away. droid_pad_epoch counts the returns, so the game's
+// side (Roblox's gamepad) can announce its pad again.
+int droid_pad_epoch;
+static int pad_was_connected = -1; // -1: not known yet
+static double pad_bad_since;       // since when reads fail or the controller is away (0: fine)
+static double pad_reopened_at;
+static void pad_reopen(const char *why, int rc) {
+    droid_log("pad: %s (%#x): reopening the controller", why, rc);
+#ifndef DROID_PC
+    if (pad >= 0 && !droid_import_missing("scePadClose")) scePadClose(pad);
+#endif
+    pad = -1;
+    rumble_ok = 0;
+    pad_open();
+    pad_reopened_at = pad_now_s();
+}
+// the newest sample (NULL: none this time)
+static const pad_sample *pad_read(pad_sample *samples) {
+    if (pad < 0) {
+        const double t = pad_now_s();
+        if (t - pad_reopened_at >= 2.0) pad_reopen("no handle", pad);
+        if (pad < 0) return NULL;
+    }
+    const int n = scePadRead(pad, samples, 16);
+    const double t = pad_now_s();
+    if (n < 0 || n > 16) {
+        if (!pad_bad_since) pad_bad_since = t;
+        if (t - pad_bad_since >= 1.0 && t - pad_reopened_at >= 2.0) pad_reopen("reads fail", n);
+        return NULL;
+    }
+    if (n == 0) return NULL;
+    const pad_sample *p = &samples[0];
+    for (int i = 1; i < n; i++)
+        if (samples[i].timestamp_us > p->timestamp_us) p = &samples[i];
+    const int c = p->connected != 0;
+    if (c != pad_was_connected) {
+        if (pad_was_connected >= 0) droid_log("pad: controller %s", c ? "back" : "disconnected");
+        if (c && pad_was_connected == 0) droid_pad_epoch++;
+        pad_was_connected = c;
+    }
+    if (c) pad_bad_since = 0;
+    else {
+        if (!pad_bad_since) pad_bad_since = t;
+        if (t - pad_bad_since >= 3.0 && t - pad_reopened_at >= 5.0) pad_reopen("controller away", 0);
+    }
+    return p;
+}
+
 // a short rumble (the menus): strength 0-1, for ms; menu_pad stops it
 void droid_pad_rumble(float strength, int ms) {
     if (!rumble_ok || pad < 0 || !app_settings.vibration) return;
@@ -535,12 +607,14 @@ void droid_pad_rumble(float strength, int ms) {
     rumble_until = pad_now_s() + ms / 1000.0;
 }
 static void rumble_tick(void) {
-    if (!rumble_until || pad_now_s() < rumble_until) return;
-    rumble_until = 0;
+    if (!rumble_until) return;
+    if (pad_now_s() >= rumble_until) {
+        rumble_until = 0;
 #ifndef DROID_PC
-    pad_vibration p = { 0, 0 };
-    scePadSetVibration(pad, &p);
+        pad_vibration p = { 0, 0 };
+        scePadSetVibration(pad, &p);
 #endif
+    }
 }
 
 // The menus' view of the DualSense (the Quick menu): its newest buttons and left stick.
@@ -552,11 +626,8 @@ static void menu_pad(uint32_t *buttons, uint8_t *lx, uint8_t *ly) {
     if (pad < 0) return;
     rumble_tick();
     pad_sample samples[16];
-    int n = scePadRead(pad, samples, 16);
-    if (n <= 0 || n > 16) return;
-    const pad_sample *p = &samples[0];
-    for (int i = 1; i < n; i++)
-        if (samples[i].timestamp_us > p->timestamp_us) p = &samples[i];
+    const pad_sample *p = pad_read(samples);
+    if (!p) return;
     if (!p->connected || (p->buttons & PAD_INTERCEPTED)) return;
     *buttons = p->buttons;
     *lx = p->lx;
@@ -616,17 +687,13 @@ static void pad_poll(input_sink sink) {
 #ifdef DROID_PC
     pc_input_poll(sink);
 #endif
-    if (pad < 0) return;
+    if (pad < 0 && pad_was_connected < 0) return; // (never opened: not a pad game)
     rumble_tick(); // a game's vibration (droid_pad_rumble) stops on time
     pad_sample samples[16];
-    int n = 0;
     const pad_sample *p = NULL;
     if (!droid_game_paused) { // (paused: the menu reads the pad)
-        n = scePadRead(pad, samples, 16);
-        if (n <= 0 || n > 16) return;
-        p = &samples[0];
-        for (int i = 1; i < n; i++)
-            if (samples[i].timestamp_us > p->timestamp_us) p = &samples[i];
+        p = pad_read(samples);
+        if (!p) return;
     }
     int live = p && p->connected && !(p->buttons & PAD_INTERCEPTED);
     uint32_t buttons = live ? p->buttons : 0;
@@ -2007,7 +2074,9 @@ static void crash_setup(void) {
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = crash_handler;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    static char alt[64 << 10];
+    // 1 MB: the handler serves lazy memory's first touch too (a file's piece read in) and writes the
+    // crash report; on 64 KB it overflowed and the process ended without a word (X86Native, stage 18)
+    static char alt[1 << 20];
     stack_t ss = { .ss_sp = alt, .ss_size = sizeof(alt), .ss_flags = 0 };
     sigaltstack(&ss, NULL);
     int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
@@ -2177,7 +2246,7 @@ int main(void) {
         unlink(APP0 "/android-old.log");
         rename(LOG_PATH, APP0 "/android-old.log");
     }
-    log_file = fopen(LOG_PATH, "a");
+    log_fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0666);
     say(0, "==== launch, pid %d (Hydroid " HYDROID_VERSION ") ====", getpid());
     pthread_t log_srv;
     if (pthread_create(&log_srv, NULL, log_server, NULL) == 0) pthread_detach(log_srv);
