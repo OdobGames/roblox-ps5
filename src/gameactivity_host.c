@@ -1627,8 +1627,12 @@ static char *rbx_client_settings(void) {
         snprintf(dir, sizeof(dir), "%s/files/exe/ClientSettings", game_data_dir);
         mkdir(dir, 0777);
         snprintf(path, sizeof(path), "%s/ClientAppSettings.json", dir);
-        if (droid_tool("RbxSlowStartup")) unlink(path);
-        else {
+        // Only with tools.txt "RbxLocalFlags": with this file in place, a game played eight times
+        // before without errors logged 152 AssetDelivery403InvalidPermission and an aborted asset
+        // prewarm stream (01.003.000 test); the flags below still go in the settings' JSON
+        if (droid_tool("RbxSlowStartup") || !droid_tool("RbxLocalFlags")) {
+            if (unlink(path) == 0) droid_log("roblox: %s removed (local flag override off)", path);
+        } else {
             char over[600];
             snprintf(over, sizeof(over), "{\"FFlagSlowDownRendering\":\"False\",\"FLogUserInputProfile\":\"0\","
                      "\"FFlagEnableSeamlessForceOTAUpdate2\":\"False\"%s%s%s}",
@@ -1641,9 +1645,12 @@ static char *rbx_client_settings(void) {
     }
     if (json && !droid_tool("RbxSlowStartup")) {
         rbx_json_set_flag(&json, "FFlagSlowDownRendering", "False");
-        rbx_json_set_flag(&json, "FFlagEnableSeamlessForceOTAUpdate2", "False");
-        droid_log("roblox: FFlagSlowDownRendering=False, FFlagEnableSeamlessForceOTAUpdate2=False");
+        droid_log("roblox: FFlagSlowDownRendering=False");
     }
+    // FFlagEnableSeamlessForceOTAUpdate2=False only with tools.txt "RbxNoSeamlessOTA": with it, the
+    // second game of a session got AssetDelivery403InvalidPermission for its own assets (01.003.000
+    // test: the first game loaded clean, the second - played fine before - loaded almost nothing)
+    if (json && droid_tool("RbxNoSeamlessOTA")) rbx_json_set_flag(&json, "FFlagEnableSeamlessForceOTAUpdate2", "False");
     if (json && !droid_tool("NoRbxPerfFlags")) {
         // PS5 hardware profile: lift mobile-phone asset/mesh/texture/streaming throttles.
         static const struct { const char *k, *v; } perf_flags[] = {

@@ -441,12 +441,8 @@ static void *mc_writer(void *arg) {
             pthread_cond_wait(&mc_wake, &mc_lock);
             continue;
         }
-        if (droid_io_is_quiet() && mc_keep_bytes_locked() < (MC_KEEP_BYTES * 3) / 4) {
-            pthread_mutex_unlock(&mc_lock);
-            usleep(250 * 1000);
-            pthread_mutex_lock(&mc_lock);
-            continue;
-        }
+        // (no quiet window here: waiting while a game loads left 612 files in memory, all lost when
+        // the app closed - 2026-12-15)
         const unsigned gen = m->gen;
         char *name = strdup(m->name);
         size_t len = m->len;
