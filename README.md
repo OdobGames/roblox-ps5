@@ -19,6 +19,12 @@ Pon el juego en `/data/hydroid/games/` y no dentro de la carpeta de la app: Pros
 carpeta al actualizar la app y el archivo se perdería. Si hay varias versiones del archivo, se usa la
 más nueva.
 
+## Novedades en 01.004.000
+
+- **Chat de voz funcional**: captura de micrófono de PS5 (DualSense o headset) mediante `libSceAudioIn.sprx`, entrada AAudio/OpenSL, `WebRtcAudioManager` y respuestas `PermissionsProtocol` para `MICROPHONE_ACCESS`.
+- **Soporte de teclado y ratón USB/Bluetooth (Issue #6)**: detección en caliente mediante `libSceKeyboard.sprx` y `libSceMouse.sprx` (movimiento de cursor libre o cámara bloqueada FPS / Shift Lock, clic izquierdo/derecho/central, rueda, WASD, Espacio, Shift, Enter, Esc y atajos), conviviendo sin conflictos con el DualSense.
+- **Estabilidad y rendimiento (Donas4Ceos, PR #5)**: base de datos en memoria `RamDb` con volcado atómico WAL en 2 fases (ping-pong), salida limpia desde el Quick Menu con `sceSystemServiceLoadExec`, limitador de spam de logs de Roblox, creación automática de `/data/hydroid/games` y omisión de la extracción previa de `.so` ARM64 cuando se usa el modo nativo x86-64.
+
 ## Novedades en 01.003.001
 
 - **Arreglo de estabilidad del modo nativo**, de **Donas4Ceos** (PR #5): cada hilo tiene su propia pila de
@@ -93,8 +99,6 @@ carpeta de la app, y se conservan al actualizarla. Para empezar de cero, borra e
   esa traducción se guarda para los siguientes arranques.
 - Los juegos ligeros van a 55-60 fps; los muy pesados pueden quedarse en 30.
 - Dos sonidos de la interfaz de Roblox no se cargan.
-- **El chat de voz no está corregido todavía.** El motor aún no lee el micrófono de la PS5. Que
-  funcione es una de las próximas metas del proyecto.
 - La caché de lectura de Roblox usa hasta 1 GiB adicional si hay al menos 4 GiB libres (384 MiB con
   3 GiB libres; con menos, se apaga).
   Escribe `NoRbxCache` en `data/tools.txt` dentro de la app para desactivarla al reiniciar.
@@ -137,6 +141,12 @@ Runs the **Android** Roblox client on a PS5 with homebrew. The engine package do
    from APKPure (third party) and verifies its size and SHA-256 before use.
 3. For a manual install or update, copy an arm64 Roblox APK or XAPK to **`/data/hydroid/games/`**.
    Existing installs skip the download. A failed download can be retried on the next launch.
+
+**New in 01.004.000**
+
+- **Working voice chat**: PS5 microphone capture (DualSense or headset) via `libSceAudioIn.sprx`, AAudio/OpenSL input streams, `WebRtcAudioManager`, and `PermissionsProtocol` authorization for `MICROPHONE_ACCESS`.
+- **USB & Bluetooth keyboard and mouse support (Issue #6)**: hot-plug input via `libSceKeyboard.sprx` and `libSceMouse.sprx` (cursor movement, FPS/Shift-Lock camera, left/right/middle click, scroll wheel, WASD, Space, Shift, Enter, Esc, and shortcuts), alongside the DualSense controller.
+- **Stability and performance (Donas4Ceos, PR #5)**: 2-phase ping-pong atomic WAL-only `RamDb` flush, clean PS5 exit from the Quick Menu (`sceSystemServiceLoadExec`), Roblox log rate-limiter, automatic `/data/hydroid/games` creation, and skipping upfront ARM64 `.so` extraction in x86-64 native mode.
 
 **New in 01.003.001**
 
@@ -194,8 +204,6 @@ Runs the **Android** Roblox client on a PS5 with homebrew. The engine package do
 - The game is downloaded only once: if Roblox is missing, the app downloads the tested version from
   APKPure, checks its size and SHA-256 and keeps it in `/data/hydroid/games/`. Later starts use that file.
 - Fewer disk writes while playing: the log and the start-up block list are written in batches.
-- **Voice chat is not fixed yet.** The engine does not read the PS5's microphone yet. Getting it to
-  work is one of the project's next goals.
 
 Keep the game file in `/data/hydroid/games/`, not in the app's folder: Prospero Store replaces that
 folder when it updates the app. Your sign-in, settings and cache live in `/data/android-fast/games/` and
