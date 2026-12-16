@@ -61,7 +61,7 @@ cc "${cflags[@]}" -c "$repo/src/soloader.c" -o "$work/obj/soloader.o"
 cc -O2 -march=znver2 -w -std=gnu11 -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_TEMP_STORE=3 -DSQLITE_DQS=0 -D__signbit=store_signbit -DSQLITE_MINIMUM_FILE_DESCRIPTOR=0 \
     -c "$repo/third_party/sqlite/sqlite3.c" -o "$work/obj/sqlite3.o"
 vk_include=$vk/.deps/native/radv-release/include
-for f in rbx_cache rbx_download android_shim wide32 ipa_install vfile imangi_xls texspy phone_gl https game_backup firebase_rc mediandk video_tex video_player gameactivity_host write_behind guest_heap big_files thread_place libc_extra gtasa_host cocos_host mortar_host blast_host ps5_keyboard ps5_audioin epoll_kqueue hoyo_login web_check qr bionic_shim native_activity display opensl arm_imports linux_abi ramdb_atomic apk godot_host \
+for f in rbx_cache rbx_download android_shim wide32 ipa_install vfile imangi_xls texspy phone_gl https game_backup firebase_rc mediandk video_tex video_player gameactivity_host write_behind guest_heap big_files thread_place libc_extra gtasa_host cocos_host mortar_host blast_host ps5_keyboard ps5_audioin ps5_hid epoll_kqueue hoyo_login web_check qr bionic_shim native_activity display opensl arm_imports linux_abi ramdb_atomic apk godot_host \
     arm_modules unity_host java_layer vulkan_bridge overlay_stats quick_menu ui_icons sensors dpad_grid keymap vk_ps5 overlay_art game_settings ui_gl ui_font ui_sound game_file net_shim libc_missing unity_patch apk_sign arm_trace apk_verify game_update rbx_native store_guard droid_locale x86_probe x86_imports; do
     cc "${cflags[@]}" -I"$zlib" -I"$vk_include" -I"$gl_sdk/include" -I"$repo/third_party/stb" -c "$repo/src/$f.c" -o "$work/obj/$f.o"
 done
@@ -142,6 +142,19 @@ cc -std=c11 -O2 -fPIC -c "$work/libSceAudioIn_stub.c" -o "$work/libSceAudioIn_st
     -o "$work/stubs/libSceAudioIn.so" "$work/libSceAudioIn_stub.o"
 gl_stubs+=(--stub "$work/stubs/libSceAudioIn.so")
 gl_inputs+=("$work/stubs/libSceAudioIn.so")
+
+# Mouse stub (libSceMouse.sprx): resolved at runtime on PS5 (libSceKeyboard.so is already in SDK)
+cat > "$work/libSceMouse_stub.c" <<'EOF'
+void sceMouseInit(void) {}
+void sceMouseOpen(void) {}
+void sceMouseRead(void) {}
+void sceMouseClose(void) {}
+EOF
+cc -std=c11 -O2 -fPIC -c "$work/libSceMouse_stub.c" -o "$work/libSceMouse_stub.o"
+"$sdk/bin/prospero-lld" --shared -soname libSceMouse.sprx \
+    -o "$work/stubs/libSceMouse.so" "$work/libSceMouse_stub.o"
+gl_stubs+=(--stub "$work/stubs/libSceMouse.so")
+gl_inputs+=("$work/stubs/libSceMouse.so")
 
 # 3. Link with the title recipe and RADV (Vulkan games), its Mesa names made private so
 #    it sits beside ps5-opengl's Mesa (title/isolate-radv.py, ProsperoEden's method).

@@ -28,6 +28,7 @@
 #include "java_layer.h"
 #include "jni_impl.h"
 #include "native_activity.h"
+#include "ps5_hid.h"
 
 #define GAMEACTIVITY_GAMES "com.king.candycrushsaga"
 #define GA "Java_com_google_androidgamesdk_GameActivity_"
@@ -335,6 +336,7 @@ static int64_t touch_down_ms;
 static uint64_t touch_fn; // onTouchEventNative's ARM address
 // Roblox: NativeInputInterface / NativeGLInterface natives (guest addresses; 0 until rbx_boot found them)
 static uint64_t rbx_in_touch_fn, rbx_in_mmove_fn, rbx_in_mbtn_fn;
+static uint64_t rbx_in_key_fn, rbx_in_mwheel_fn, rbx_in_mlock_fn;
 static uint64_t rbx_set_bg_fn, rbx_send_event_fn, rbx_on_focus_fn;
 static int rbx_diag_post_leave_btns, rbx_diag_post_leave_touches;
 static void rbx_input_diag(const char *tag);
@@ -368,6 +370,31 @@ static void rbx_mouse_move(float x, float y, float dx, float dy) {
     rbx_call(rbx_in_mmove_fn, xr, 2, fr, 4);
     static int told;
     if (told++ < 6) droid_log("roblox: nativePassMouseMove(%.0f, %.0f, %.0f, %.0f)", x, y, dx, dy);
+}
+static void rbx_key_event(int down, int linux_scan) {
+    if (!rbx_in_key_fn || linux_scan <= 0) return;
+    const uint64_t xr[6] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_gl_cls,
+                             (uint64_t)(down ? 1 : 0), (uint64_t)linux_scan, 0, 0 };
+    rbx_call(rbx_in_key_fn, xr, 6, NULL, 0);
+}
+static void rbx_mouse_button(float x, float y, int btn, int down) {
+    if (!rbx_in_mbtn_fn) return;
+    const uint64_t xr[4] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls,
+                             (uint64_t)(down ? 1 : 0), (uint64_t)btn };
+    const float fr[2] = { x, y };
+    rbx_call(rbx_in_mbtn_fn, xr, 4, fr, 2);
+}
+static void rbx_mouse_wheel(float x, float y, float delta) {
+    if (!rbx_in_mwheel_fn) return;
+    const uint64_t xr[2] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls };
+    const float fr[3] = { x, y, delta };
+    rbx_call(rbx_in_mwheel_fn, xr, 2, fr, 3);
+}
+static int rbx_is_mouse_locked(void) {
+    if (!rbx_in_mlock_fn) return 0;
+    int ok = 0;
+    const uint64_t xr[2] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_in_cls };
+    return (arm_call_full(rbx_in_mlock_fn, xr, 2, NULL, 0, NULL, 0, &ok) & 1) != 0;
 }
 static int rbx_gp_mode; // 1: the pad is a gamepad for Roblox, 0: the cursor / touchpad as touchscreen
 static void rbx_gp_tick(void);
@@ -516,11 +543,68 @@ static void dpad_tick(int64_t t) {
 
 static void ga_km_finger(int id, int down, float x, float y);
 static void rbx_remote_tick(void); // (below: RemoteInput)
+static uint32_t hid_prev_btns;
+static int64_t hid_mouse_used_ms;
+static int hid_mouse_locked;
+static void rbx_hid_on_key(int linux_scan, int down, void *ctx) {
+    (void)ctx;
+    rbx_key_event(down, linux_scan);
+}
+static void rbx_hid_tick(void) {
+    ps5_mouse_ev mev;
+    ps5_hid_poll(rbx_hid_on_key, NULL, &mev);
+    const int64_t now = now_ms_i();
+    if (mev.connected) {
+        const int locked = rbx_is_mouse_locked() || ((mev.buttons & 2u) != 0);
+        hid_mouse_locked = locked;
+        if (mev.dx || mev.dy) {
+            if (locked) {
+                rbx_mouse_move(SCREEN_W * 0.5f, SCREEN_H * 0.5f, (float)mev.dx, (float)mev.dy);
+            } else {
+                droid_cursor_x += (float)mev.dx;
+                droid_cursor_y += (float)mev.dy;
+                if (droid_cursor_x < 0) droid_cursor_x = 0;
+                if (droid_cursor_y < 0) droid_cursor_y = 0;
+                if (droid_cursor_x > SCREEN_W - 1) droid_cursor_x = SCREEN_W - 1;
+                if (droid_cursor_y > SCREEN_H - 1) droid_cursor_y = SCREEN_H - 1;
+                hid_mouse_used_ms = now;
+                rbx_mx = droid_cursor_x;
+                rbx_my = droid_cursor_y;
+                rbx_mouse_move(droid_cursor_x, droid_cursor_y, (float)mev.dx, (float)mev.dy);
+            }
+        }
+        for (int b = 0; b < 3; b++) {
+            const uint32_t bit = 1u << b;
+            if ((mev.buttons & bit) != (hid_prev_btns & bit)) {
+                if (!locked) hid_mouse_used_ms = now;
+                rbx_mouse_button(locked ? SCREEN_W * 0.5f : droid_cursor_x,
+                                 locked ? SCREEN_H * 0.5f : droid_cursor_y,
+                                 b, (mev.buttons & bit) != 0);
+            }
+        }
+        hid_prev_btns = mev.buttons;
+        if (mev.wheel != 0) {
+            rbx_mouse_wheel(locked ? SCREEN_W * 0.5f : droid_cursor_x,
+                            locked ? SCREEN_H * 0.5f : droid_cursor_y,
+                            (float)mev.wheel);
+        }
+    } else {
+        hid_mouse_locked = 0;
+        if (hid_prev_btns) {
+            for (int b = 0; b < 3; b++) {
+                if (hid_prev_btns & (1u << b))
+                    rbx_mouse_button(droid_cursor_x, droid_cursor_y, b, 0);
+            }
+            hid_prev_btns = 0;
+        }
+    }
+}
 static void cursor_tick(void) {
     if (rbx_in_touch_fn) rbx_remote_tick();
     if (rbx_in_touch_fn) rbx_gp_tick();
+    if (rbx_in_touch_fn) rbx_hid_tick();
     if (!settings.cursor || rbx_gp_mode) {
-        droid_cursor_shown = 0;
+        droid_cursor_shown = (!hid_mouse_locked && hid_mouse_used_ms && now_ms_i() - hid_mouse_used_ms < 3000);
         return;
     }
     const int64_t t = now_ms_i();
@@ -551,7 +635,8 @@ static void cursor_tick(void) {
             rbx_mx = droid_cursor_x, rbx_my = droid_cursor_y;
         }
     }
-    droid_cursor_shown = cursor_used_ms && t - cursor_used_ms < 3000;
+    int64_t last_cur = cursor_used_ms > hid_mouse_used_ms ? cursor_used_ms : hid_mouse_used_ms;
+    droid_cursor_shown = !hid_mouse_locked && last_cur && t - last_cur < 3000;
 }
 static int ga_r2, ga_click, ga_cross; // what holds the cursor's finger: R2, the touchpad's click, Cross
 static void ga_cursor_hold(void) {
@@ -2290,10 +2375,15 @@ static void rbx_boot(void *env_, void *surface_, void *(*exp)(const char *)) {
     rbx_in_touch_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeInputInterface_nativePassInput");
     rbx_in_mmove_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeInputInterface_nativePassMouseMove");
     rbx_in_mbtn_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeInputInterface_nativePassMouseButton");
+    rbx_in_key_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeGLInterface_nativePassKeyEvent");
+    rbx_in_mwheel_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeInputInterface_nativePassMouseWheel");
+    rbx_in_mlock_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeInputInterface_nativeGetMainWindowIsMouseLockedCenter");
     rbx_set_bg_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeGLInterface_setTaskSchedulerBackgroundMode");
     rbx_send_event_fn = (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_engine_jni_NativeGLInterface_nativeAppBridgeV2SendAppEventOnGameLoaded");
-    droid_log("roblox: input natives nativePassInput %s, nativePassMouseMove %s", rbx_in_touch_fn ? "found" : "MISSING",
-              rbx_in_mmove_fn ? "found" : "MISSING");
+    droid_log("roblox: input natives touch=%s move=%s btn=%s wheel=%s mlock=%s key=%s",
+              rbx_in_touch_fn ? "found" : "MISSING", rbx_in_mmove_fn ? "found" : "MISSING",
+              rbx_in_mbtn_fn ? "found" : "MISSING", rbx_in_mwheel_fn ? "found" : "MISSING",
+              rbx_in_mlock_fn ? "found" : "MISSING", rbx_in_key_fn ? "found" : "MISSING");
     char *json = rbx_client_settings();
     settings_fn init_settings = (settings_fn)exp("Java_com_roblox_engine_jni_NativeGLInterface_nativeInitClientSettings");
     if (json && init_settings) {

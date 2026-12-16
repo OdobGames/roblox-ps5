@@ -52,6 +52,9 @@ build test_droid_locale -DDROID_PC "$repo/tests/test_droid_locale.c" "$repo/src/
 build test_ps5_audioin -DDROID_PC "$repo/tests/test_ps5_audioin.c" "$repo/src/ps5_audioin.c"
 "$work/test_ps5_audioin"
 
+build test_ps5_hid -DDROID_PC "$repo/tests/test_ps5_hid.c" "$repo/src/ps5_hid.c"
+"$work/test_ps5_hid"
+
 build test_guest_sort "$repo/tests/test_guest_sort.c"
 "$work/test_guest_sort"
 
