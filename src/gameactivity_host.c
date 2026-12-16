@@ -737,9 +737,9 @@ static void rbx_haptics_init(void) {
 
 // ---- Roblox PermissionsProtocol (voice chat microphone permission via MessageBus) -----------
 static int rbx_perm_inited;
-static volatile int rbx_perm_reply_has, rbx_perm_reply_req, rbx_perm_reply_sup;
+static volatile int rbx_perm_has_auth, rbx_perm_has_deny, rbx_perm_req_auth, rbx_perm_req_deny, rbx_perm_reply_sup;
 static jobject rbx_perm_jproto, rbx_perm_jhas, rbx_perm_jreq, rbx_perm_jsup;
-static jobject rbx_perm_jauth_resp, rbx_perm_jsup_resp, rbx_perm_jempty;
+static jobject rbx_perm_jauth_resp, rbx_perm_jdeny_resp, rbx_perm_jsup_resp, rbx_perm_jempty;
 static uint64_t rbx_perm_pub_fn;
 static char *rbx_perm_bus_cls;
 
@@ -759,7 +759,8 @@ static void rbx_perm_init(void) {
     rbx_perm_jreq = java_new_string("PermissionsRequest");
     rbx_perm_jsup = java_new_string("SupportsPermissions");
     rbx_perm_jempty = java_new_string("{}");
-    rbx_perm_jauth_resp = java_new_string("{\"status\":\"Authorized\",\"missingPermissions\":[]}");
+    rbx_perm_jauth_resp = java_new_string("{\"status\":\"AUTHORIZED\",\"missingPermissions\":[]}");
+    rbx_perm_jdeny_resp = java_new_string("{\"status\":\"DENIED\",\"missingPermissions\":[\"CONTACTS_ACCESS\"]}");
     rbx_perm_jsup_resp = java_new_string("{\"permissions\":[\"MICROPHONE_ACCESS\"]}");
 
     static const struct { const char *method; const char *cb_cls; } subs[3] = {
@@ -776,32 +777,50 @@ static void rbx_perm_init(void) {
         rbx_call(sub_fn, xr, 6, NULL, 0);
     }
     rbx_perm_inited = 1;
-    droid_log("roblox: PermissionsProtocol ready (MICROPHONE_ACCESS -> Authorized)");
+    droid_log("roblox: PermissionsProtocol ready (MICROPHONE_ACCESS -> AUTHORIZED)");
 }
 
 void rbx_perm_on_message(int kind, const char *json) {
     static int told;
-    if (told++ < 12) droid_log("roblox: PermissionsProtocol kind=%d req=%s", kind, json ? json : "");
-    if (kind == 0) __atomic_store_n(&rbx_perm_reply_has, 1, __ATOMIC_RELEASE);
-    else if (kind == 1) __atomic_store_n(&rbx_perm_reply_req, 1, __ATOMIC_RELEASE);
-    else if (kind == 2) __atomic_store_n(&rbx_perm_reply_sup, 1, __ATOMIC_RELEASE);
+    if (told++ < 64) droid_log("roblox: PermissionsProtocol kind=%d req=%s", kind, json ? json : "");
+    int allow = (!json || !*json || strstr(json, "MICROPHONE_ACCESS") != NULL);
+    if (kind == 0) __atomic_fetch_add(allow ? &rbx_perm_has_auth : &rbx_perm_has_deny, 1, __ATOMIC_RELEASE);
+    else if (kind == 1) __atomic_fetch_add(allow ? &rbx_perm_req_auth : &rbx_perm_req_deny, 1, __ATOMIC_RELEASE);
+    else if (kind == 2) __atomic_fetch_add(&rbx_perm_reply_sup, 1, __ATOMIC_RELEASE);
 }
 
 static void rbx_perm_tick(void) {
     if (!rbx_perm_inited || !rbx_perm_pub_fn) return;
-    if (__atomic_exchange_n(&rbx_perm_reply_has, 0, __ATOMIC_ACQ_REL)) {
+    int n = __atomic_exchange_n(&rbx_perm_has_auth, 0, __ATOMIC_ACQ_REL);
+    while (n-- > 0) {
         const uint64_t xr[7] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_perm_bus_cls,
                                  (uint64_t)(uintptr_t)rbx_perm_jproto, (uint64_t)(uintptr_t)rbx_perm_jhas,
                                  (uint64_t)(uintptr_t)rbx_perm_jauth_resp, 0, (uint64_t)(uintptr_t)rbx_perm_jempty };
         rbx_call(rbx_perm_pub_fn, xr, 7, NULL, 0);
     }
-    if (__atomic_exchange_n(&rbx_perm_reply_req, 0, __ATOMIC_ACQ_REL)) {
+    n = __atomic_exchange_n(&rbx_perm_has_deny, 0, __ATOMIC_ACQ_REL);
+    while (n-- > 0) {
+        const uint64_t xr[7] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_perm_bus_cls,
+                                 (uint64_t)(uintptr_t)rbx_perm_jproto, (uint64_t)(uintptr_t)rbx_perm_jhas,
+                                 (uint64_t)(uintptr_t)rbx_perm_jdeny_resp, 0, (uint64_t)(uintptr_t)rbx_perm_jempty };
+        rbx_call(rbx_perm_pub_fn, xr, 7, NULL, 0);
+    }
+    n = __atomic_exchange_n(&rbx_perm_req_auth, 0, __ATOMIC_ACQ_REL);
+    while (n-- > 0) {
         const uint64_t xr[7] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_perm_bus_cls,
                                  (uint64_t)(uintptr_t)rbx_perm_jproto, (uint64_t)(uintptr_t)rbx_perm_jreq,
                                  (uint64_t)(uintptr_t)rbx_perm_jauth_resp, 0, (uint64_t)(uintptr_t)rbx_perm_jempty };
         rbx_call(rbx_perm_pub_fn, xr, 7, NULL, 0);
     }
-    if (__atomic_exchange_n(&rbx_perm_reply_sup, 0, __ATOMIC_ACQ_REL)) {
+    n = __atomic_exchange_n(&rbx_perm_req_deny, 0, __ATOMIC_ACQ_REL);
+    while (n-- > 0) {
+        const uint64_t xr[7] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_perm_bus_cls,
+                                 (uint64_t)(uintptr_t)rbx_perm_jproto, (uint64_t)(uintptr_t)rbx_perm_jreq,
+                                 (uint64_t)(uintptr_t)rbx_perm_jdeny_resp, 0, (uint64_t)(uintptr_t)rbx_perm_jempty };
+        rbx_call(rbx_perm_pub_fn, xr, 7, NULL, 0);
+    }
+    n = __atomic_exchange_n(&rbx_perm_reply_sup, 0, __ATOMIC_ACQ_REL);
+    while (n-- > 0) {
         const uint64_t xr[7] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_perm_bus_cls,
                                  (uint64_t)(uintptr_t)rbx_perm_jproto, (uint64_t)(uintptr_t)rbx_perm_jsup,
                                  (uint64_t)(uintptr_t)rbx_perm_jsup_resp, 0, (uint64_t)(uintptr_t)rbx_perm_jempty };

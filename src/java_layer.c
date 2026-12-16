@@ -7121,7 +7121,7 @@ static const jmeth methods[] = {
     { "org/fmod/FmodAndroidAudioManager", "isBluetoothScoConnected", "()Z", ue_false_val },
     { "org/fmod/FmodAndroidAudioManager", "isBuiltinInputDeviceAvailable", "()Z", fb_true },
     { "org/fmod/FmodAndroidAudioManager", "isBuiltinSpeakerDevice", "(I)Z", ue_false_val },
-    { "org/fmod/FmodAndroidAudioManager", "isInputSampleRateAvailable", "(I)Z", ue_false_val },
+    { "org/fmod/FmodAndroidAudioManager", "isInputSampleRateAvailable", "(I)Z", fb_true },
     { "org/fmod/FmodAndroidAudioManager", "setUseBluetooth", "(Z)V", answer_void },
     { "org/fmod/FmodAndroidAudioManager", "startBluetoothSco", "()V", answer_void },
     { "org/fmod/FmodAndroidAudioManager", "stopBluetoothSco", "()V", answer_void },
