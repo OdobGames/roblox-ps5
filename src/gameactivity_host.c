@@ -735,6 +735,80 @@ static void rbx_haptics_init(void) {
     droid_log("roblox: DualSense haptics ready (HapticProtocol + nativeUpdateMobileHapticsState)");
 }
 
+// ---- Roblox PermissionsProtocol (voice chat microphone permission via MessageBus) -----------
+static int rbx_perm_inited;
+static volatile int rbx_perm_reply_has, rbx_perm_reply_req, rbx_perm_reply_sup;
+static jobject rbx_perm_jproto, rbx_perm_jhas, rbx_perm_jreq, rbx_perm_jsup;
+static jobject rbx_perm_jauth_resp, rbx_perm_jsup_resp, rbx_perm_jempty;
+static uint64_t rbx_perm_pub_fn;
+static char *rbx_perm_bus_cls;
+
+static void rbx_perm_init(void) {
+    if (rbx_perm_inited || !game || !env) return;
+    uint64_t sub_fn = rbx_hap_sub_fn ? rbx_hap_sub_fn
+        : (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_universalapp_messagebus_MessageBus_doSubscribeProtocolMethodRequestRaw");
+    rbx_perm_pub_fn = rbx_hap_pub_fn ? rbx_hap_pub_fn
+        : (uint64_t)(uintptr_t)so_sym(game, "Java_com_roblox_universalapp_messagebus_MessageBus_publishProtocolMethodResponseRaw");
+    if (!sub_fn || !rbx_perm_pub_fn) {
+        droid_log("roblox: PermissionsProtocol skipped (missing MessageBus symbols)");
+        return;
+    }
+    rbx_perm_bus_cls = strdup("com/roblox/universalapp/messagebus/MessageBus");
+    rbx_perm_jproto = java_new_string("PermissionsProtocol");
+    rbx_perm_jhas = java_new_string("HasPermissions");
+    rbx_perm_jreq = java_new_string("PermissionsRequest");
+    rbx_perm_jsup = java_new_string("SupportsPermissions");
+    rbx_perm_jempty = java_new_string("{}");
+    rbx_perm_jauth_resp = java_new_string("{\"status\":\"Authorized\",\"missingPermissions\":[]}");
+    rbx_perm_jsup_resp = java_new_string("{\"permissions\":[\"MICROPHONE_ACCESS\"]}");
+
+    static const struct { const char *method; const char *cb_cls; } subs[3] = {
+        { "HasPermissions", "com/roblox/ps5/PermHasCb" },
+        { "PermissionsRequest", "com/roblox/ps5/PermReqCb" },
+        { "SupportsPermissions", "com/roblox/ps5/PermSupCb" },
+    };
+    for (int i = 0; i < 3; i++) {
+        jobject jmeth = java_new_string(subs[i].method);
+        jobject cb = java_new_object(subs[i].cb_cls);
+        const uint64_t xr[6] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_perm_bus_cls,
+                                 (uint64_t)(uintptr_t)rbx_perm_jproto, (uint64_t)(uintptr_t)jmeth,
+                                 (uint64_t)(uintptr_t)cb, 0 };
+        rbx_call(sub_fn, xr, 6, NULL, 0);
+    }
+    rbx_perm_inited = 1;
+    droid_log("roblox: PermissionsProtocol ready (MICROPHONE_ACCESS -> Authorized)");
+}
+
+void rbx_perm_on_message(int kind, const char *json) {
+    static int told;
+    if (told++ < 12) droid_log("roblox: PermissionsProtocol kind=%d req=%s", kind, json ? json : "");
+    if (kind == 0) __atomic_store_n(&rbx_perm_reply_has, 1, __ATOMIC_RELEASE);
+    else if (kind == 1) __atomic_store_n(&rbx_perm_reply_req, 1, __ATOMIC_RELEASE);
+    else if (kind == 2) __atomic_store_n(&rbx_perm_reply_sup, 1, __ATOMIC_RELEASE);
+}
+
+static void rbx_perm_tick(void) {
+    if (!rbx_perm_inited || !rbx_perm_pub_fn) return;
+    if (__atomic_exchange_n(&rbx_perm_reply_has, 0, __ATOMIC_ACQ_REL)) {
+        const uint64_t xr[7] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_perm_bus_cls,
+                                 (uint64_t)(uintptr_t)rbx_perm_jproto, (uint64_t)(uintptr_t)rbx_perm_jhas,
+                                 (uint64_t)(uintptr_t)rbx_perm_jauth_resp, 0, (uint64_t)(uintptr_t)rbx_perm_jempty };
+        rbx_call(rbx_perm_pub_fn, xr, 7, NULL, 0);
+    }
+    if (__atomic_exchange_n(&rbx_perm_reply_req, 0, __ATOMIC_ACQ_REL)) {
+        const uint64_t xr[7] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_perm_bus_cls,
+                                 (uint64_t)(uintptr_t)rbx_perm_jproto, (uint64_t)(uintptr_t)rbx_perm_jreq,
+                                 (uint64_t)(uintptr_t)rbx_perm_jauth_resp, 0, (uint64_t)(uintptr_t)rbx_perm_jempty };
+        rbx_call(rbx_perm_pub_fn, xr, 7, NULL, 0);
+    }
+    if (__atomic_exchange_n(&rbx_perm_reply_sup, 0, __ATOMIC_ACQ_REL)) {
+        const uint64_t xr[7] = { (uint64_t)(uintptr_t)env, (uint64_t)(uintptr_t)rbx_perm_bus_cls,
+                                 (uint64_t)(uintptr_t)rbx_perm_jproto, (uint64_t)(uintptr_t)rbx_perm_jsup,
+                                 (uint64_t)(uintptr_t)rbx_perm_jsup_resp, 0, (uint64_t)(uintptr_t)rbx_perm_jempty };
+        rbx_call(rbx_perm_pub_fn, xr, 7, NULL, 0);
+    }
+}
+
 void rbx_haptics_on_game(void) {
     if (rbx_hap_inited) rbx_hap_need_push = 1;
 }
@@ -866,6 +940,7 @@ static void rbx_gp_connect(void) {
     rbx_gp_up = 1;
     droid_log("roblox: gamepad connected (id %d, type %d): 14 keys, 8 axes", RBX_GP_DEV, RBX_GP_TYPE);
     rbx_haptics_init();
+    rbx_perm_init();
     rbx_x86_capture_lua_dm();
 }
 static volatile int rbx_gp_post_home_log; // log a few events after returning to Home
@@ -1100,6 +1175,7 @@ static void rbx_remote_tick(void) {
 
 static void rbx_gp_tick(void) {
     rbx_haptics_tick();
+    rbx_perm_tick();
     if (rbx_home_return_at) rbx_home_rebind_tick();
     if (rbx_gp_reconn_at) rbx_gp_resync();
     static int off = -1;

@@ -2589,6 +2589,56 @@ static jvalue rbx_hap_cb_state(jobject self, const jvalue *a) {
     (void)self; rbx_haptic_on_message(3, cstr(a[0].l)); return V();
 }
 
+// Roblox PermissionsProtocol MessageBus RawCallback handlers (registered in gameactivity_host.c)
+extern void rbx_perm_on_message(int kind, const char *json);
+static jvalue rbx_perm_cb_has(jobject self, const jvalue *a) {
+    (void)self; rbx_perm_on_message(0, cstr(a[0].l)); return V();
+}
+static jvalue rbx_perm_cb_req(jobject self, const jvalue *a) {
+    (void)self; rbx_perm_on_message(1, cstr(a[0].l)); return V();
+}
+static jvalue rbx_perm_cb_sup(jobject self, const jvalue *a) {
+    (void)self; rbx_perm_on_message(2, cstr(a[0].l)); return V();
+}
+
+// org/webrtc/voiceengine/WebRtcAudioManager (Roblox voice chat audio device initialization)
+static jvalue webrtc_am_new(jobject self, const jvalue *a) {
+    (void)self;
+    jobj *o = new_obj("org/webrtc/voiceengine/WebRtcAudioManager");
+    o->mark = a ? a[0].j : 0;
+    uint64_t fn = 0;
+    for (int i = 0; i < arm_module_count() && !fn; i++) {
+        void *p = so_sym(arm_module(i), "Java_org_webrtc_voiceengine_WebRtcAudioManager_nativeCacheAudioParameters");
+        if (p) fn = (uint64_t)(uintptr_t)p;
+    }
+    const char *sig = "";
+    if (!fn) {
+        const char *jni_native_signature(const char *name);
+        void *reg = jni_find_native("nativeCacheAudioParameters");
+        if (reg) {
+            sig = jni_native_signature("nativeCacheAudioParameters");
+            uint64_t g = arm_callback_guest(reg);
+            fn = g ? g : (uint64_t)(uintptr_t)reg;
+        }
+    }
+    if (fn && a) {
+        const uint64_t xr[8] = {
+            (uint64_t)(uintptr_t)arm_jni_env(), (uint64_t)(uintptr_t)o,
+            48000, 2, 1, 0, 0, 0
+        };
+        const uint64_t stk12[6] = { 1, 1, 0, 256, 256, (uint64_t)a[0].j };
+        const uint64_t stk13[7] = { 1, 1, 0, 1, 256, 256, (uint64_t)a[0].j };
+        int is12 = strcmp(sig, "(IIIZZZZZZIIJ)V") == 0;
+        int ok = 0;
+        arm_call_jni(fn, xr, 8, is12 ? stk12 : stk13, is12 ? 6 : 7, &ok);
+        droid_log("java: WebRtcAudioManager.<init>(%#llx) sig=%s -> nativeCacheAudioParameters ok=%d",
+                  (unsigned long long)a[0].j, sig, ok);
+    } else {
+        droid_log("java: WebRtcAudioManager.<init>: nativeCacheAudioParameters %s", fn ? "no arg" : "not found");
+    }
+    return L(o);
+}
+
 // ---- the trusted root certificates (HTTPS): Android's Java trust store ----------------
 // Unity's TLS asks Java for them: TrustManagerFactory -> getTrustManagers -> an
 // X509TrustManager -> getAcceptedIssuers -> each X509Certificate's getEncoded (DER).
@@ -7707,6 +7757,22 @@ static const jmeth methods[] = {
     { "com/roblox/ps5/HapticMotorsCb", "run", "(Ljava/lang/String;)V", rbx_hap_cb_motors },
     { "com/roblox/ps5/HapticSingletonCb", "run", "(Ljava/lang/String;)V", rbx_hap_cb_singleton },
     { "com/roblox/ps5/HapticStateCb", "run", "(Ljava/lang/String;)V", rbx_hap_cb_state },
+    { "com/roblox/ps5/PermHasCb", "run", "(Ljava/lang/String;)V", rbx_perm_cb_has },
+    { "com/roblox/ps5/PermReqCb", "run", "(Ljava/lang/String;)V", rbx_perm_cb_req },
+    { "com/roblox/ps5/PermSupCb", "run", "(Ljava/lang/String;)V", rbx_perm_cb_sup },
+#define WAM "org/webrtc/voiceengine/WebRtcAudioManager"
+    { WAM, "<init>", "(J)V", webrtc_am_new },
+    { WAM, "<init>", "()V", webrtc_am_new },
+    { WAM, "init", "()Z", answer_true },
+    { WAM, "dispose", "()V", answer_void },
+    { WAM, "isCommunicationModeEnabled", "()Z", answer_true },
+    { WAM, "isDeviceBlacklistedForOpenSLESUsage", "()Z", answer_false },
+    { WAM, "isLowLatencyOutputEnabled", "()Z", answer_true },
+    { WAM, "isLowLatencyInputEnabled", "()Z", answer_true },
+    { WAM, "isProAudioSupported", "()Z", answer_false },
+    { WAM, "isAAudioSupported", "()Z", answer_true },
+    { WAM, "isAcousticEchoCancelerSupported", "()Z", answer_false },
+    { WAM, "isNoiseSuppressorSupported", "()Z", answer_false },
     // C#'s AndroidJavaObject calls these on "java/lang/Object" with Object signatures: any class
     { NULL, "getInstallSourceInfo", "(Ljava/lang/String;)Ljava/lang/Object;", install_source },
     { NULL, "getApkContentsSigners", "()[Landroid/content/pm/Signature;", signers },

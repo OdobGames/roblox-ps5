@@ -11,9 +11,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "android_shim.h"
 #include "arm_cpu.h"
+#include "ps5_audioin.h"
 
 int sceAudioOutInit(void);
 int sceAudioOutOpen(int32_t user, int32_t type, int32_t index, uint32_t len, uint32_t freq,
@@ -39,6 +41,9 @@ typedef const void *SLInterfaceID;
 #define SL_PLAYSTATE_STOPPED 1
 #define SL_PLAYSTATE_PAUSED 2
 #define SL_PLAYSTATE_PLAYING 3
+#define SL_RECORDSTATE_STOPPED 1
+#define SL_RECORDSTATE_PAUSED 2
+#define SL_RECORDSTATE_RECORDING 3
 #define SL_DATALOCATOR_BUFFERQUEUE 6
 #define SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE 0x800007BD
 #define SL_DATAFORMAT_PCM 2
@@ -52,13 +57,14 @@ typedef const void *SLInterfaceID;
 
 // ---- interface ids: the game compares the pointers we hand it ---------------
 
-enum { IID_ENGINE, IID_BUFFERQUEUE, IID_ANDROIDSIMPLEBUFFERQUEUE, IID_PLAY, IID_VOLUME,
-       IID_EFFECTSEND, IID_OBJECT, IID_ANDROIDCONFIGURATION, IID_KNOWN };
+enum { IID_ENGINE, IID_BUFFERQUEUE, IID_ANDROIDSIMPLEBUFFERQUEUE, IID_PLAY, IID_RECORD,
+       IID_VOLUME, IID_EFFECTSEND, IID_OBJECT, IID_ANDROIDCONFIGURATION, IID_KNOWN };
 static const char iid_storage[IID_KNOWN + 32][16];
 static const void *iid_values[IID_KNOWN + 32];
 static const char *iid_names[IID_KNOWN + 32] = {
     "SL_IID_ENGINE", "SL_IID_BUFFERQUEUE", "SL_IID_ANDROIDSIMPLEBUFFERQUEUE", "SL_IID_PLAY",
-    "SL_IID_VOLUME", "SL_IID_EFFECTSEND", "SL_IID_OBJECT", "SL_IID_ANDROIDCONFIGURATION",
+    "SL_IID_RECORD", "SL_IID_VOLUME", "SL_IID_EFFECTSEND", "SL_IID_OBJECT",
+    "SL_IID_ANDROIDCONFIGURATION",
 };
 static int iid_count = IID_KNOWN;
 static pthread_mutex_t iid_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -83,11 +89,12 @@ struct sl_object {
     const void *object_vtbl;   // SLObjectItf points here
     const void *engine_vtbl;   // SLEngineItf (engine)
     const void *play_vtbl;     // SLPlayItf (player)
+    const void *record_vtbl;   // SLRecordItf (recorder)
     const void *queue_vtbl;    // SLAndroidSimpleBufferQueueItf / SLBufferQueueItf
     const void *volume_vtbl;   // SLVolumeItf
     const void *effect_vtbl;   // SLEffectSendItf
     const void *config_vtbl;   // SLAndroidConfigurationItf (Unreal games: Wwise uses it unchecked)
-    int kind;                  // 0 engine, 1 output mix, 2 player
+    int kind;                  // 0 engine, 1 output mix, 2 player, 3 recorder
     int state;
     // player
     int play_state;
@@ -100,6 +107,17 @@ struct sl_object {
     double pos;                   // frames into queue[head]
     void (*callback)(sl_itf, void *);
     void *callback_context;
+    // recorder
+    volatile int rec_state;
+    volatile int rec_dead;
+    pthread_t rec_thread;
+    int has_rec_thread;
+    ps5_mic *mic;
+    int mic_rate, mic_grain;
+    int16_t in_q[4096];
+    int in_n;
+    double in_pos;
+    int16_t in_prev;
 };
 
 #define ITF(obj, field) ((sl_itf)&(obj)->field)
@@ -232,8 +250,9 @@ static SLresult obj_GetInterface(sl_itf self, SLInterfaceID id, void *out) {
     case IID_OBJECT: itf = ITF(o, object_vtbl); break;
     case IID_ENGINE: if (o->kind == 0) itf = ITF(o, engine_vtbl); break;
     case IID_PLAY: if (o->kind == 2) itf = ITF(o, play_vtbl); break;
+    case IID_RECORD: if (o->kind == 3) itf = ITF(o, record_vtbl); break;
     case IID_BUFFERQUEUE:
-    case IID_ANDROIDSIMPLEBUFFERQUEUE: if (o->kind == 2) itf = ITF(o, queue_vtbl); break;
+    case IID_ANDROIDSIMPLEBUFFERQUEUE: if (o->kind == 2 || o->kind == 3) itf = ITF(o, queue_vtbl); break;
     case IID_VOLUME: if (o->kind == 2) itf = ITF(o, volume_vtbl); break;
     case IID_EFFECTSEND: if (o->kind == 2) itf = ITF(o, effect_vtbl); break;
     case IID_ANDROIDCONFIGURATION: if (o->config_vtbl) itf = ITF(o, config_vtbl); break;
@@ -260,6 +279,18 @@ static void obj_AbortAsyncOperation(sl_itf self) { (void)self; }
 
 static void obj_Destroy(sl_itf self) {
     sl_object *o = OBJ(self, object_vtbl);
+    if (o->kind == 3) {
+        o->rec_dead = 1;
+        o->rec_state = SL_RECORDSTATE_STOPPED;
+        if (o->has_rec_thread) {
+            pthread_join(o->rec_thread, NULL);
+            o->has_rec_thread = 0;
+        }
+        if (o->mic) {
+            ps5_mic_close(o->mic);
+            o->mic = NULL;
+        }
+    }
     pthread_mutex_lock(&mix_lock);
     for (int i = 0; i < MAX_PLAYERS; i++)
         if (players[i] == o) players[i] = NULL;
@@ -432,7 +463,89 @@ static const void **arm_table(const void *const *vt, size_t n, const void ***cac
     return *cache;
 }
 #define VT(t) arm_table(t, sizeof(t) / sizeof(t[0]), &arm_##t, #t)
-static const void **arm_object_vtbl, **arm_play_vtbl, **arm_queue_vtbl, **arm_volume_vtbl,
+extern volatile int droid_game_paused; // quick_menu.c
+static void *rec_thread_main(void *arg) {
+    sl_object *o = arg;
+    arm_thread_role("OpenSL rec");
+    const uint32_t fbytes = (o->is_float ? 4u : o->bits / 8u) * o->channels;
+    const int grain = (o->mic_grain > 0 && o->mic_grain <= 1024) ? o->mic_grain : GRAIN;
+    const int mrate = o->mic_rate > 0 ? o->mic_rate : 48000;
+    while (!o->rec_dead) {
+        if (o->rec_state != SL_RECORDSTATE_RECORDING) {
+            usleep(10000);
+            continue;
+        }
+        queued q = { NULL, 0 };
+        pthread_mutex_lock(&mix_lock);
+        if (o->count > 0) {
+            q = o->queue[o->head];
+            o->head = (o->head + 1) % MAX_QUEUE;
+            o->count--;
+            o->played++;
+        }
+        void (*cb)(sl_itf, void *) = o->callback;
+        void *ctx = o->callback_context;
+        pthread_mutex_unlock(&mix_lock);
+        if (!q.buffer || q.size < fbytes) {
+            usleep(5000);
+            continue;
+        }
+        const int frames = (int)(q.size / fbytes);
+        int done = 0;
+        while (done < frames && !o->rec_dead && o->rec_state == SL_RECORDSTATE_RECORDING) {
+            int chunk = frames - done;
+            if (chunk > GRAIN) chunk = GRAIN;
+            const int need = (int)(o->in_pos + ((double)mrate / (double)o->rate) * (double)chunk) + 2;
+            while (o->in_n < need && o->in_n + grain <= (int)(sizeof(o->in_q) / sizeof(o->in_q[0]))) {
+                if (o->mic) ps5_mic_read(o->mic, o->in_q + o->in_n);
+                else {
+                    usleep(5333);
+                    memset(o->in_q + o->in_n, 0, sizeof(int16_t) * (size_t)grain);
+                }
+                o->in_n += grain;
+            }
+            if (droid_game_paused) {
+                memset(o->in_q, 0, sizeof(int16_t) * (size_t)o->in_n);
+                o->in_prev = 0;
+            }
+            const int used = ps5_mic_convert(o->in_q, o->in_n, mrate,
+                                             (char *)q.buffer + (size_t)done * fbytes, chunk,
+                                             (int)o->rate, (int)o->channels, o->is_float,
+                                             &o->in_pos, &o->in_prev);
+            if (used > 0 && used <= o->in_n) {
+                memmove(o->in_q, o->in_q + used, sizeof(int16_t) * (size_t)(o->in_n - used));
+                o->in_n -= used;
+            }
+            done += chunk;
+        }
+        if (cb && !o->rec_dead && o->rec_state == SL_RECORDSTATE_RECORDING) cb(ITF(o, queue_vtbl), ctx);
+    }
+    return NULL;
+}
+
+static SLresult rec_SetRecordState(sl_itf self, SLuint32 state) {
+    sl_object *o = OBJ(self, record_vtbl);
+    SL_TRACE("SetRecordState %u", (unsigned)state);
+    if (state == SL_RECORDSTATE_RECORDING && !o->mic) {
+        o->mic = ps5_mic_open(&o->mic_rate, &o->mic_grain);
+        if (!o->mic) { o->mic_rate = 48000; o->mic_grain = GRAIN; }
+    }
+    o->rec_state = (int)state;
+    if (state == SL_RECORDSTATE_RECORDING && !o->has_rec_thread) {
+        if (pthread_create(&o->rec_thread, NULL, rec_thread_main, o) == 0) o->has_rec_thread = 1;
+    }
+    return SL_RESULT_SUCCESS;
+}
+static SLresult rec_GetRecordState(sl_itf self, SLuint32 *state) {
+    if (state) *state = (SLuint32)OBJ(self, record_vtbl)->rec_state;
+    return SL_RESULT_SUCCESS;
+}
+static const void *record_vtbl[] = {
+    rec_SetRecordState, rec_GetRecordState, play_ok, play_ok, play_ok,
+    play_ok, play_ok, play_ok, play_ok, play_ok, play_ok,
+};
+
+static const void **arm_object_vtbl, **arm_play_vtbl, **arm_record_vtbl, **arm_queue_vtbl, **arm_volume_vtbl,
     **arm_effect_vtbl, **arm_engine_vtbl, **arm_config_vtbl;
 
 static sl_object *new_object(int kind) {
@@ -441,6 +554,7 @@ static sl_object *new_object(int kind) {
     o->object_vtbl = VT(object_vtbl);
     o->engine_vtbl = NULL;
     o->play_vtbl = VT(play_vtbl);
+    o->record_vtbl = VT(record_vtbl);
     o->queue_vtbl = VT(queue_vtbl);
     o->volume_vtbl = VT(volume_vtbl);
     o->effect_vtbl = VT(effect_vtbl);
@@ -448,6 +562,7 @@ static sl_object *new_object(int kind) {
     o->kind = kind;
     o->state = SL_OBJECT_STATE_UNREALIZED;
     o->play_state = SL_PLAYSTATE_STOPPED;
+    o->rec_state = SL_RECORDSTATE_STOPPED;
     o->gain = 1.0f;
     return o;
 }
@@ -464,6 +579,34 @@ static SLresult engine_CreateOutputMix(sl_itf self, sl_itf *mix, SLuint32 n,
 }
 
 typedef struct { void *locator; void *format; } SLDataSource;
+typedef struct { void *locator; void *format; } SLDataSink;
+
+static SLresult engine_CreateAudioRecorder(sl_itf self, sl_itf *recorder, const SLDataSource *src,
+                                           const SLDataSink *sink, SLuint32 n, const SLInterfaceID *ids,
+                                           const SLboolean *req) {
+    (void)self; (void)src; (void)n; (void)ids; (void)req;
+    if (!sink || !sink->locator || !sink->format) return SL_RESULT_PARAMETER_INVALID;
+    const uint32_t locator = *(const uint32_t *)sink->locator;
+    if (locator != SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE && locator != SL_DATALOCATOR_BUFFERQUEUE)
+        return SL_RESULT_CONTENT_UNSUPPORTED;
+    const uint32_t *fmt = sink->format;
+    if (fmt[0] != SL_DATAFORMAT_PCM && fmt[0] != SL_ANDROID_DATAFORMAT_PCM_EX)
+        return SL_RESULT_CONTENT_UNSUPPORTED;
+    sl_object *o = new_object(3);
+    if (!o) return SL_RESULT_MEMORY_FAILURE;
+    o->channels = fmt[1] ? fmt[1] : 1;
+    o->rate = fmt[2] / 1000;
+    o->bits = fmt[3];
+    o->is_float = fmt[0] == SL_ANDROID_DATAFORMAT_PCM_EX && fmt[7] == SL_ANDROID_PCM_REPRESENTATION_FLOAT;
+    if (o->rate == 0 || o->channels > 2 || (!o->is_float && o->bits != 8 && o->bits != 16)) {
+        free(o);
+        return SL_RESULT_CONTENT_UNSUPPORTED;
+    }
+    droid_log("OpenSL ES: recorder: %u ch, %u Hz, %u-bit%s", o->channels, o->rate,
+              o->is_float ? 32 : o->bits, o->is_float ? " float" : "");
+    *recorder = ITF(o, object_vtbl);
+    return SL_RESULT_SUCCESS;
+}
 
 static SLresult engine_CreateAudioPlayer(sl_itf self, sl_itf *player, const SLDataSource *src,
                                          const void *sink, SLuint32 n, const SLInterfaceID *ids,
@@ -519,7 +662,7 @@ static const void *engine_vtbl[] = {
     engine_unsupported,       // CreateLEDDevice
     engine_unsupported,       // CreateVibraDevice
     engine_CreateAudioPlayer, // CreateAudioPlayer
-    engine_unsupported,       // CreateAudioRecorder
+    engine_CreateAudioRecorder, // CreateAudioRecorder
     engine_unsupported,       // CreateMidiPlayer
     engine_unsupported,       // CreateListener
     engine_unsupported,       // Create3DGroup

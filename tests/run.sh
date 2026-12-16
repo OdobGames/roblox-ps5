@@ -49,6 +49,9 @@ build test_ramdb_atomic "$repo/tests/test_ramdb_atomic.c" "$repo/src/ramdb_atomi
 build test_droid_locale -DDROID_PC "$repo/tests/test_droid_locale.c" "$repo/src/droid_locale.c"
 "$work/test_droid_locale"
 
+build test_ps5_audioin -DDROID_PC "$repo/tests/test_ps5_audioin.c" "$repo/src/ps5_audioin.c"
+"$work/test_ps5_audioin"
+
 build test_guest_sort "$repo/tests/test_guest_sort.c"
 "$work/test_guest_sort"
 

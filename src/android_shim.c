@@ -4,6 +4,7 @@
 #include "arm_cpu.h"
 #include "game_settings.h"
 #include "android_shim.h"
+#include "ps5_audioin.h"
 
 #include <pthread.h>
 #include <unistd.h>
@@ -58,6 +59,8 @@ int64_t AMotionEvent_getEventTime(const droid_input_event *e) {
 #define AAUDIO_ERROR_ILLEGAL_ARGUMENT (-898)
 #define AAUDIO_ERROR_NO_MEMORY (-887)
 #define AAUDIO_ERROR_UNAVAILABLE (-889)
+#define AAUDIO_DIRECTION_OUTPUT 0
+#define AAUDIO_DIRECTION_INPUT 1
 #define AAUDIO_FORMAT_PCM_I16 1
 #define AAUDIO_FORMAT_PCM_FLOAT 2
 #define AAUDIO_STREAM_STATE_OPEN 2
@@ -71,7 +74,7 @@ typedef int32_t (*aaudio_callback)(void *stream, void *user, void *data, int32_t
 static int16_t to_i16(float v);
 
 typedef struct {
-    int32_t format, channels, rate;
+    int32_t format, channels, rate, direction;
     aaudio_callback callback;
     void *user;
 } aaudio_builder;
@@ -79,10 +82,13 @@ typedef struct {
 typedef struct {
     aaudio_builder cfg;
     int port;
+    ps5_mic *mic;
+    int mic_rate, mic_grain;
     volatile int state;
     pthread_t thread;
     int has_thread; // a callback stream's own output thread (a write stream: the game's writes play)
     uint64_t frames_written;
+    uint64_t frames_read;
     int16_t pend[GRAIN * 2]; // a write stream's frames until a grain is full
     int npend;
     // a stream at another rate than the port's 48 kHz: its frames (stereo float) wait here and are
@@ -90,6 +96,10 @@ typedef struct {
     float rs_in[RS_CAP * 2];
     int rs_n;      // frames waiting
     double rs_pos; // where the next output frame is, in waiting frames
+    int16_t in_q[RS_CAP];
+    int in_n;
+    double in_pos;
+    int16_t in_prev;
 } aaudio_stream;
 
 // ---- resampling for streams not at 48 kHz ----
@@ -146,17 +156,35 @@ void AAudioStreamBuilder_setDataCallback(aaudio_builder *b, aaudio_callback cb, 
     b->callback = cb;
     b->user = user;
 }
+void AAudioStreamBuilder_setDirection(aaudio_builder *b, int32_t d) { if (b) b->direction = d; }
 void AAudioStreamBuilder_setIgnored(aaudio_builder *b, int32_t v) { (void)b; (void)v; }
 int32_t AAudioStreamBuilder_delete(aaudio_builder *b) { free(b); return AAUDIO_OK; }
 
 int32_t AAudioStreamBuilder_openStream(aaudio_builder *b, aaudio_stream **out) {
-    // The PS5 port is 48 kHz, 16-bit stereo (as VLC/XPSemu open it). Another rate is resampled
-    // (rs_*): a phone's AAudio takes any. Refused, FMOD's output failed to start at 24 kHz (Unity's
-    // "FMOD failed to initialize the output device", Into the Dead 2, 2026-12-02).
+    if (!b || !out) return AAUDIO_ERROR_ILLEGAL_ARGUMENT;
     if (b->rate == 0) b->rate = 48000; // (AAUDIO_UNSPECIFIED: the device's)
     if (b->rate < 8000 || b->rate > 192000 || b->channels < 1 || b->channels > 2 ||
         (b->format != AAUDIO_FORMAT_PCM_FLOAT && b->format != AAUDIO_FORMAT_PCM_I16))
         return AAUDIO_ERROR_ILLEGAL_ARGUMENT;
+    if (b->direction == AAUDIO_DIRECTION_INPUT) {
+        aaudio_stream *s = calloc(1, sizeof(*s));
+        if (!s) return AAUDIO_ERROR_NO_MEMORY;
+        s->cfg = *b;
+        s->port = -1;
+        s->state = AAUDIO_STREAM_STATE_OPEN;
+        s->mic = ps5_mic_open(&s->mic_rate, &s->mic_grain);
+        if (!s->mic) {
+            s->mic_rate = 48000;
+            s->mic_grain = GRAIN;
+        }
+        droid_log("AAudio: open INPUT %d ch, format %d, %d Hz -> mic %s (%d Hz, grain %d)",
+                  b->channels, b->format, b->rate, s->mic ? "ready" : "silent", s->mic_rate, s->mic_grain);
+        *out = s;
+        return AAUDIO_OK;
+    }
+    // The PS5 port is 48 kHz, 16-bit stereo (as VLC/XPSemu open it). Another rate is resampled
+    // (rs_*): a phone's AAudio takes any. Refused, FMOD's output failed to start at 24 kHz (Unity's
+    // "FMOD failed to initialize the output device", Into the Dead 2, 2026-12-02).
     if (!audio_inited) {
         sceAudioOutInit();
         audio_inited = 1;
@@ -415,9 +443,74 @@ static void *audio_thread(void *arg) {
     return NULL;
 }
 
+static void aaudio_in_pull(aaudio_stream *s, void *dst, int32_t frames) {
+    const int is_float = (s->cfg.format == AAUDIO_FORMAT_PCM_FLOAT);
+    const int grain = (s->mic_grain > 0 && s->mic_grain <= 1024) ? s->mic_grain : GRAIN;
+    const int mrate = s->mic_rate > 0 ? s->mic_rate : 48000;
+    const size_t fbytes = (is_float ? sizeof(float) : sizeof(int16_t)) * (size_t)s->cfg.channels;
+    int32_t done = 0;
+    while (done < frames) {
+        int32_t chunk = frames - done;
+        if (chunk > GRAIN) chunk = GRAIN;
+        const int need = (int)(s->in_pos + ((double)mrate / (double)s->cfg.rate) * (double)chunk) + 2;
+        while (s->in_n < need && s->in_n + grain <= RS_CAP) {
+            if (s->mic) {
+                ps5_mic_read(s->mic, s->in_q + s->in_n);
+            } else {
+                usleep(5333);
+                memset(s->in_q + s->in_n, 0, sizeof(int16_t) * (size_t)grain);
+            }
+            s->in_n += grain;
+        }
+        if (droid_game_paused) {
+            memset(s->in_q, 0, sizeof(int16_t) * (size_t)s->in_n);
+            s->in_prev = 0;
+        }
+        const int used = ps5_mic_convert(s->in_q, s->in_n, mrate,
+                                         (char *)dst + (size_t)done * fbytes, chunk,
+                                         s->cfg.rate, s->cfg.channels, is_float,
+                                         &s->in_pos, &s->in_prev);
+        if (used > 0 && used <= s->in_n) {
+            memmove(s->in_q, s->in_q + used, sizeof(int16_t) * (size_t)(s->in_n - used));
+            s->in_n -= used;
+        }
+        done += chunk;
+        s->frames_read += (uint64_t)chunk;
+    }
+}
+
+static void *aaudio_in_thread(void *arg) {
+    aaudio_stream *s = arg;
+    arm_thread_role("AAudio-in");
+    float fbuf[GRAIN * 2];
+    int16_t ibuf[GRAIN * 2];
+    while (s->state == AAUDIO_STREAM_STATE_STARTED) {
+        void *data = s->cfg.format == AAUDIO_FORMAT_PCM_FLOAT ? (void *)fbuf : (void *)ibuf;
+        aaudio_in_pull(s, data, GRAIN);
+        if (s->state != AAUDIO_STREAM_STATE_STARTED) break;
+        if (s->cfg.callback) {
+            if (s->cfg.callback(s, s->cfg.user, data, GRAIN) != 0) break;
+        }
+        arm_sig_point();
+    }
+    return NULL;
+}
+
 int32_t AAudioStream_requestStart(aaudio_stream *s) {
     if (s->state == AAUDIO_STREAM_STATE_STARTED) return AAUDIO_OK;
     s->state = AAUDIO_STREAM_STATE_STARTED;
+    if (s->cfg.direction == AAUDIO_DIRECTION_INPUT) {
+        if (!s->cfg.callback) {
+            droid_log("AAudio: input stream started, the game reads from it");
+            return AAUDIO_OK;
+        }
+        if (pthread_create(&s->thread, NULL, aaudio_in_thread, s) != 0) {
+            s->state = AAUDIO_STREAM_STATE_OPEN;
+            return AAUDIO_ERROR_UNAVAILABLE;
+        }
+        s->has_thread = 1;
+        return AAUDIO_OK;
+    }
     if (!s->cfg.callback) { // a write stream: AAudioStream_write plays (no thread on the same port)
         droid_log("AAudio: port %#x started, the game writes to it", s->port);
         return AAUDIO_OK;
@@ -483,9 +576,23 @@ int32_t AAudioStream_write(aaudio_stream *s, const void *buffer, int32_t frames,
     return frames;
 }
 int32_t AAudioStream_requestPause(aaudio_stream *s) { return AAudioStream_requestStop(s); }
+int32_t AAudioStream_read(aaudio_stream *s, void *buffer, int32_t frames, int64_t timeout_ns) {
+    (void)timeout_ns;
+    if (!s || !buffer || frames < 0 || s->cfg.direction != AAUDIO_DIRECTION_INPUT)
+        return AAUDIO_ERROR_ILLEGAL_ARGUMENT;
+    if (s->state != AAUDIO_STREAM_STATE_STARTED) return -895; // AAUDIO_ERROR_INVALID_STATE
+    aaudio_in_pull(s, buffer, frames);
+    static int told;
+    if (!told++) droid_log("AAudio: input stream first read: %d frames (%d Hz, %d ch)", frames, s->cfg.rate, s->cfg.channels);
+    return frames;
+}
 int32_t AAudioStream_close(aaudio_stream *s) {
     if (!s) return AAUDIO_OK;
     AAudioStream_requestStop(s);
+    if (s->mic) {
+        ps5_mic_close(s->mic);
+        s->mic = NULL;
+    }
     if (s->port >= 0) {
         sceAudioOutClose(s->port);
         s->port = -1;
@@ -500,6 +607,8 @@ int32_t AAudioStream_getFormat(aaudio_stream *s) { return s->cfg.format; }
 int32_t AAudioStream_getFramesPerBurst(aaudio_stream *s) { (void)s; return GRAIN; }
 int32_t AAudioStream_getBufferSizeInFrames(aaudio_stream *s) { (void)s; return GRAIN * 2; }
 int64_t AAudioStream_getFramesWritten(aaudio_stream *s) { return (int64_t)s->frames_written; }
+int64_t AAudioStream_getFramesRead(aaudio_stream *s) { return s ? (int64_t)s->frames_read : 0; }
+int32_t AAudioStream_getDirection(aaudio_stream *s) { return s ? s->cfg.direction : 0; }
 const char *AAudio_convertResultToText(int32_t r) { return r == AAUDIO_OK ? "AAUDIO_OK" : "AAUDIO_ERROR"; }
 // the rest of AAudio a full user asks (FMOD): settings taken and ignored, answers of a phone's
 // shared low-latency stream (missing ones came out NULL through dlsym: FMOD called address 0)
@@ -700,7 +809,7 @@ static const struct { const char *name; void *fn; } table[] = {
     E(AAudioStreamBuilder_setSampleRate), E(AAudioStreamBuilder_setDataCallback),
     { "AAudioStreamBuilder_setPerformanceMode", (void *)AAudioStreamBuilder_setIgnored },
     { "AAudioStreamBuilder_setSharingMode", (void *)AAudioStreamBuilder_setIgnored },
-    { "AAudioStreamBuilder_setDirection", (void *)AAudioStreamBuilder_setIgnored },
+    E(AAudioStreamBuilder_setDirection), E(AAudioStream_getDirection),
     { "AAudioStreamBuilder_setBufferCapacityInFrames", (void *)AAudioStreamBuilder_setIgnored },
     { "AAudioStreamBuilder_setUsage", (void *)AAudioStreamBuilder_setIgnored },
     { "AAudioStreamBuilder_setContentType", (void *)AAudioStreamBuilder_setIgnored },
@@ -709,7 +818,8 @@ static const struct { const char *name; void *fn; } table[] = {
     E(AAudioStream_close), E(AAudioStream_getState), E(AAudioStream_getSampleRate),
     E(AAudioStream_getChannelCount), E(AAudioStream_getFormat),
     E(AAudioStream_getFramesPerBurst), E(AAudioStream_getBufferSizeInFrames),
-    E(AAudioStream_getFramesWritten), E(AAudio_convertResultToText), E(AAudioStream_write),
+    E(AAudioStream_getFramesWritten), E(AAudioStream_getFramesRead),
+    E(AAudio_convertResultToText), E(AAudioStream_write), E(AAudioStream_read),
     { "AAudioStreamBuilder_setErrorCallback", (void *)aaudio_builder_ignore3 },
     { "AAudioStreamBuilder_setDeviceId", (void *)AAudioStreamBuilder_setIgnored },
     { "AAudioStreamBuilder_setFramesPerDataCallback", (void *)AAudioStreamBuilder_setIgnored },
@@ -719,7 +829,7 @@ static const struct { const char *name; void *fn; } table[] = {
     { "AAudioStreamBuilder_setPrivacySensitive", (void *)AAudioStreamBuilder_setIgnored },
     { "AAudioStreamBuilder_setChannelMask", (void *)AAudioStreamBuilder_setIgnored },
     { "AAudioStream_getDeviceId", (void *)aaudio_zero }, { "AAudioStream_getXRunCount", (void *)aaudio_zero },
-    { "AAudioStream_getFramesRead", (void *)aaudio_zero }, { "AAudioStream_getSessionId", (void *)aaudio_zero },
+    { "AAudioStream_getSessionId", (void *)aaudio_zero },
     { "AAudioStream_requestFlush", (void *)aaudio_ok }, { "AAudioStream_release", (void *)aaudio_ok },
     E(AAudioStream_getPerformanceMode), E(AAudioStream_getSharingMode), E(AAudioStream_getBufferCapacityInFrames),
     E(AAudioStream_getFramesPerDataCallback), E(AAudioStream_setBufferSizeInFrames),
