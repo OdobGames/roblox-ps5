@@ -344,6 +344,7 @@ int game_update_from(const char *pkg, const char *games_dir, const char *text, c
 
     // the files, into <games>/.update/, each checked
     char work[300], path[UPDATE_FILES][420];
+    mkdir(games_dir, 0777);
     snprintf(work, sizeof(work), "%s/.update", games_dir);
     mkdir(work, 0777);
     for (int i = 0; i < rel.n; i++) {

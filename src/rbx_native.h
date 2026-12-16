@@ -9,6 +9,7 @@
 
 int rbx_native_wanted(const char *pkg, long long version); // 1: Roblox, not turned off
 int rbx_native_ready(long long version);                   // 1: its library is here, whole
+int rbx_native_will_try(long long version);                // 1: ready and not in the arm64 fallback window
 int rbx_native_get(long long version, void (*show)(const char *text)); // downloads it: 0, or -1
 
 // Before the library is loaded: its path, or NULL for the arm64 path this time (see above)

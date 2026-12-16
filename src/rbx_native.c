@@ -132,6 +132,25 @@ void rbx_native_crashed(void) {
     if (fd >= 0) close(fd);
 }
 
+int rbx_native_will_try(long long version) {
+    if (!version || !rbx_native_ready(version)) return 0;
+    starts s;
+    memset(&s, 0, sizeof(s));
+    FILE *f = fopen(STATE, "r");
+    if (f) {
+        if (fscanf(f, "%lld %d %d %d", &s.version, &s.no_frames, &s.crashes, &s.arm_left) != 4) s.version = 0;
+        fclose(f);
+    }
+    if (s.version != version) return 1;
+    if (s.arm_left > 0) return 0;
+    if (s.arm_left == 0) {
+        struct stat st;
+        const int c = s.crashes + (stat(CRASHED, &st) == 0 ? 1 : 0);
+        if (s.no_frames >= MAX_FAILED || c >= MAX_FAILED) return 0;
+    }
+    return 1;
+}
+
 const char *rbx_native_begin(long long version) {
     static char path[200];
     struct stat st;

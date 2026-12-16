@@ -53,14 +53,19 @@ int main(void) {
     CHECK(!rbx_native_ready(22294) && start(22294, GOOD) == 0);         // nothing here: arm64
     CHECK(rbx_native_get(404, NULL) == -1 && !rbx_native_ready(404));   // no such release
     CHECK(rbx_native_get(22294, NULL) == 0 && rbx_native_ready(22294));
+    CHECK(rbx_native_will_try(22294) == 1);
     for (int i = 0; i < 4; i++) CHECK(start(22294, GOOD) == 1);
     for (int kind = NO_FRAME; kind <= EXIT_EARLY_CRASH; kind++) {
         CHECK(start(22294, kind) == 1 && start(22294, GOOD) == 1);      // one failure alone: still native
         CHECK(start(22294, GOOD) == 1);
         CHECK(start(22294, kind) == 1 && start(22294, kind) == 1);      // two in a row:
+        CHECK(rbx_native_will_try(22294) == 0);
         for (int i = 0; i < 5; i++) CHECK(start(22294, GOOD) == 0);     // arm64
+        CHECK(rbx_native_will_try(22294) == 1);
         CHECK(start(22294, kind) == 1);                                 // natively once more, fails again:
+        CHECK(rbx_native_will_try(22294) == 0);
         for (int i = 0; i < 5; i++) CHECK(start(22294, GOOD) == 0);     // arm64 at once
+        CHECK(rbx_native_will_try(22294) == 1);
         CHECK(start(22294, GOOD) == 1 && start(22294, GOOD) == 1);      // works again: stays native
     }
     start(22294, CRASH), start(22294, CRASH);

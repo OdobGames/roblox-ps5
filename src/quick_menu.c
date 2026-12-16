@@ -1471,8 +1471,21 @@ static void relaunch_msg(const char *what, const char *msg) {
     if (!strcmp(what, "back")) { // (Close Game, the player's choice: the game told first, so it saves - gameactivity_host.c)
         void droid_game_going_away(void) __attribute__((weak));
         if (droid_game_going_away) droid_game_going_away();
+        void droid_run_marker_clear(void) __attribute__((weak));
+        if (droid_run_marker_clear) droid_run_marker_clear();
     }
+    void droid_log_flush(void) __attribute__((weak));
+    if (droid_log_flush) droid_log_flush();
     fflush(NULL);
+#ifndef DROID_PC
+    int sceSystemServiceLoadExec(const char *path, char *const argv[]);
+    int droid_import_missing(const char *name) __attribute__((weak));
+    if (!droid_import_missing || !droid_import_missing("sceSystemServiceLoadExec")) {
+        if (sceSystemServiceLoadExec("exit", NULL) == 0) {
+            for (;;) usleep(100000);
+        }
+    }
+#endif
     _exit(0);
 }
 

@@ -1555,8 +1555,12 @@ static int prepare_apk(const char *file) {
         }
     }
     // the libraries out now (arm_module_load finds them there, same size: not again)
+    // Skip upfront ARM64 .so extraction when Roblox will run natively (saves ~118 MB of disk
+    // writes; arm_modules_init still extracts on demand if native load ever falls back).
+    const int skip_arm_extract = !strcmp(package, "com.roblox.client") && !droid_tool("ForceArm64") &&
+                                 (rbx_native_will_try(rbx_native_version) || droid_tool("X86Native"));
     name_list libs = { .n = 0 };
-    apk_each("lib/arm64-v8a/", collect_lib, &libs);
+    if (!skip_arm_extract) apk_each("lib/arm64-v8a/", collect_lib, &libs);
     // cocos2d-x games draw with OpenGL ES: on ANGLE when the renderer setting is Auto (decided
     // here, before their libraries load and look their GL functions up)
     extern int droid_angle_auto; // gles_bridge.c
@@ -2368,6 +2372,7 @@ static int single_game_pick(lib_game *g) {
     // its folder) leaves alone: /data/hydroid/games - where a user puts the APK / XAPK they own
     static const char *const folders[2] = { APP0 "/game", "/data/hydroid/games" };
     mkdir("/data/hydroid", 0777);
+    mkdir("/data/hydroid/games", 0777);
     const int roblox = !strcmp(pkg, "com.roblox.client");
     int attempted = 0;
     // A new version of the game only when the one here stopped working: the game said so in its log

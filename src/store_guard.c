@@ -21,6 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "store_guard.h"
+#include "ramdb_atomic.h"
 #include "../third_party/sqlite/sqlite3.h"
 
 void droid_log(const char *, ...);
@@ -305,7 +306,10 @@ static void *trash_main(void *arg) {
 static void store_reset(const char *data) {
     static const char *const parts[] = { "files/appData/rbx-storage.db", "files/appData/rbx-storage.db-wal",
         "files/appData/rbx-storage.db-shm", "files/appData/rbx-storage.db.snap",
-        "files/appData/rbx-storage.db.restoring", "files/appData/rbx-storage.db-journal", "files/appData/rbx-storage.id",
+        "files/appData/rbx-storage.db.restoring", "files/appData/rbx-storage.db.ramA",
+        "files/appData/rbx-storage.db.ramB", "files/appData/rbx-storage.db-wal.ramA",
+        "files/appData/rbx-storage.db-wal.ramB", "files/appData/rbx-storage.db.ramdb",
+        "files/appData/rbx-storage.db.ramdb.tmp", "files/appData/rbx-storage.db-journal", "files/appData/rbx-storage.id",
         "files/appData/rbx-storage", "files/appData/rbx-storage-sc", "cache/rbx-storage" };
     char trash[600], from[700], to[800];
     snprintf(trash, sizeof(trash), "%s/store-trash", data);
@@ -338,7 +342,12 @@ void store_guard_run(const char *data, int fresh) {
     snprintf(db, sizeof(db), "%s/files/appData/rbx-storage.db", data);
     snprintf(blobs, sizeof(blobs), "%s/cache/rbx-storage", data);
     snprintf(trash, sizeof(trash), "%s/store-trash", data);
-    if (!fresh) snapshot_restore(db);
+    if (!fresh) {
+        snapshot_restore(db);
+        const int rrc = ramdb_atomic_recover(db, NULL, NULL);
+        if (rrc > 0) droid_log("store: promoted committed atomic ramdb snapshot");
+        else if (rrc < 0) droid_log("store: atomic ramdb recovery warning (kept previous pair)");
+    }
     if (stat(db, &st) == 0) {
         if (fresh) store_reset(data);
         else if (db_repair(db, blobs) < 0) store_reset(data);
